@@ -259,6 +259,14 @@ import {
   GitHubProjectProvisionInput,
   GitHubProjectProvisionProgressEvent,
 } from "./githubProjectProvisioning";
+import {
+  OffloadBringBackInput,
+  OffloadBringBackResult,
+  OffloadJob,
+  OffloadListInput,
+  OffloadListResult,
+  OffloadStartInput,
+} from "./offload";
 import { StudioListThreadOutputsInput, StudioListThreadOutputsResult } from "./studio";
 import {
   GitCheckoutInput,
@@ -1195,6 +1203,24 @@ export const WsComputerRpcGroup = RpcGroup.make(
 export const WsShellOpenInEditorRpc = Rpc.make(WS_METHODS.shellOpenInEditor, {
   payload: OpenInEditorInput,
   success: Schema.Void,
+  error: WsRpcError,
+});
+
+export const WsOffloadListRpc = Rpc.make(WS_METHODS.offloadList, {
+  payload: OffloadListInput,
+  success: OffloadListResult,
+  error: WsRpcError,
+});
+
+export const WsOffloadStartRpc = Rpc.make(WS_METHODS.offloadStart, {
+  payload: OffloadStartInput,
+  success: OffloadJob,
+  error: WsRpcError,
+});
+
+export const WsOffloadBringBackRpc = Rpc.make(WS_METHODS.offloadBringBack, {
+  payload: OffloadBringBackInput,
+  success: OffloadBringBackResult,
   error: WsRpcError,
 });
 
@@ -2550,6 +2576,9 @@ export type WsFeatureRpc =
   | typeof WsFilesystemCreateFolderRpc
   | typeof WsShellOpenInEditorRpc
   | typeof WsGitGithubRepositoryRpc
+  | typeof WsOffloadListRpc
+  | typeof WsOffloadStartRpc
+  | typeof WsOffloadBringBackRpc
   | typeof WsGitStatusRpc
   | typeof WsGitReadWorkingTreeDiffRpc
   | typeof WsGitBlameLineRpc
@@ -2780,6 +2809,9 @@ const wsApplicationRpcGroup = RpcGroup.make(
   WsFilesystemCreateFolderRpc,
   WsShellOpenInEditorRpc,
   WsGitGithubRepositoryRpc,
+  WsOffloadListRpc,
+  WsOffloadStartRpc,
+  WsOffloadBringBackRpc,
   WsGitStatusRpc,
   WsGitReadWorkingTreeDiffRpc,
   WsGitBlameLineRpc,

@@ -224,6 +224,18 @@ export const GitHubLinkOpenTarget = Schema.Literals(["app", "browser", "external
 export type GitHubLinkOpenTarget = typeof GitHubLinkOpenTarget.Type;
 export const DEFAULT_GITHUB_LINK_OPEN_TARGET: GitHubLinkOpenTarget = "app";
 export type FollowUpBehavior = typeof FollowUpBehavior.Type;
+
+/** Once: the untouched Codex + Claude pair becomes "default" (null); real choices are kept. */
+export function upgradeRailUsage(settings: {
+  readonly railUsageInstanceIds: ReadonlyArray<ProviderInstanceId> | null;
+  readonly railUsageProviders: ReadonlyArray<ProviderKind>;
+  readonly railUsageUpgraded: boolean;
+}) {
+  if (settings.railUsageUpgraded) return {};
+  const saved = settings.railUsageInstanceIds ?? settings.railUsageProviders;
+  const untouched = saved.join() === "codex,claudeAgent";
+  return { railUsageInstanceIds: untouched ? null : saved, railUsageUpgraded: true };
+}
 // Sound the chat message trail moves with (desktop on macOS).
 export const MessageTrailAudioSource = Schema.Literals(["off", "system", "microphone", "both"]);
 export type MessageTrailAudioSource = typeof MessageTrailAudioSource.Type;
@@ -506,6 +518,8 @@ export const AppSettingsSchema = Schema.Struct({
   railUsageInstanceIds: Schema.NullOr(PersistedProviderInstanceIdList).pipe(
     withDefaults(() => null),
   ),
+  // False until the old two-ring default has been replaced by the per-account default.
+  railUsageUpgraded: Schema.Boolean.pipe(withDefaults(() => false)),
   railUsageWindow: RailUsageWindow.pipe(withDefaults(() => DEFAULT_RAIL_USAGE_WINDOW)),
   // Usage popovers (rail rings, chat header, branch toolbar) open on the limit rows only;
   // reset credits, credits, and token totals sit behind a "Details" toggle. The toggle
@@ -1589,7 +1603,7 @@ function normalizeAppSettings(settings: AppSettings): AppSettings {
     : DEFAULT_CODEX_ACCOUNT_ID;
   return {
     ...currentSettings,
-    railUsageInstanceIds: settings.railUsageInstanceIds ?? settings.railUsageProviders,
+    ...upgradeRailUsage(settings),
     enableAppSnap: settings.enableAppSnap || legacyEnableAppshots === true,
     // Read the legacy Studio key once: it defaults to true, so only an explicit
     // `false` carries over onto the renamed Groups section.

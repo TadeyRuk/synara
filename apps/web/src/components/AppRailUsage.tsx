@@ -21,6 +21,7 @@ import { appRailButtonClassName } from "./AppRail";
 import {
   railUsageRingTone,
   getRailUsageAccounts,
+  railUsageSelection,
   resolveRailUsageAccounts,
   selectRailUsageRows,
   type RailUsageAccount,
@@ -75,10 +76,9 @@ function AppRailUsageRing({
     providerSnapshot: snapshot ?? null,
   });
 
-  // A failed fetch keeps a dimmed, empty ring (its card says why) so a chosen provider does
-  // not vanish on a network blip. Otherwise nothing displayable (still loading, signed out,
-  // or no usage source) means no ring.
-  const unavailable = snapshot?.status === "error";
+  // A failed or signed-out fetch keeps a dimmed, empty ring (its card says why), so an account
+  // does not silently vanish. Still loading or no usage source means no ring.
+  const unavailable = snapshot?.status === "error" || snapshot?.status === "needs-auth";
   if (!unavailable && model.rows.length === 0 && model.usageLines.length === 0) {
     return null;
   }
@@ -215,13 +215,14 @@ export function AppRailUsage({ onOpenUsageSettings }: { onOpenUsageSettings: () 
   const { t } = useTranslation();
   const { settings } = useAppSettings();
   const settingsQuery = useQuery(serverSettingsQueryOptions());
+  const available = getRailUsageAccounts(
+    deriveProviderInstances(settingsQuery.data ?? DEFAULT_SERVER_SETTINGS_VIEW),
+    settings.disabledProviders,
+    t,
+  );
   const accounts = resolveRailUsageAccounts(
-    settings.railUsageInstanceIds ?? settings.railUsageProviders,
-    getRailUsageAccounts(
-      deriveProviderInstances(settingsQuery.data ?? DEFAULT_SERVER_SETTINGS_VIEW),
-      settings.disabledProviders,
-      t,
-    ),
+    railUsageSelection(settings.railUsageInstanceIds, available),
+    available,
   );
   const otherUsage = useQuery(
     serverAllProviderUsageQueryOptions({

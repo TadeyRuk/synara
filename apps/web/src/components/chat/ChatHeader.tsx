@@ -27,6 +27,7 @@ import {
   LayoutAlignRightIcon,
   LayoutRightIcon,
   PlusIcon,
+  ServerIcon,
   TerminalIcon,
   WorkflowIcon,
   XIcon,
@@ -45,6 +46,7 @@ import { DiffStat } from "../ui/diff-stat";
 import { IconButton } from "../ui/icon-button";
 import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { ComposerPickerMenuPopup } from "./ComposerPickerMenuPopup";
+import { OffloadDialog, type OffloadContext } from "./OffloadDialog";
 import { OpenInPicker } from "./OpenInPicker";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SidebarHeaderNavigationControls } from "../SidebarHeaderNavigationControls";
@@ -89,6 +91,8 @@ interface ChatHeaderProps {
   activeProvider: ProviderKind;
   activeProjectName: string | undefined;
   onOpenDesignCanvas?: (() => void) | undefined;
+  // Null where there is no checkout to send.
+  offload?: OffloadContext | null;
   // The project the chat belongs to, shown ahead of the title ("project / chat") when the
   // row has no tabs. Null for chats outside a project (home chats, groups).
   projectCrumb?: {
@@ -446,6 +450,7 @@ export function ChatHeader({
   threadBreadcrumbs,
   className,
   threadTabs,
+  offload = null,
   onOpenDesignCanvas,
   hideSidebarControls: hideSidebarControlsProp,
   hideHandoffControls: hideHandoffControlsProp,
@@ -608,6 +613,7 @@ export function ChatHeader({
 
   // Beside the tabs, an ancestor that already has its own tab would show twice (once as
   // "Parent /" and once as the tab), so the inline lineage keeps only the closed ones.
+  const [offloadOpen, setOffloadOpen] = useState(false);
   const openTabThreadIds = useOpenThreadTabsStore((state) => state.threadIds);
   const inlineThreadBreadcrumbs = threadBreadcrumbs.filter(
     (breadcrumb) => !openTabThreadIds.includes(breadcrumb.threadId),
@@ -849,6 +855,24 @@ export function ChatHeader({
             hideQuickActionLabel
             visibleWhen="pull-available"
           />
+        ) : null}
+
+        {offload && gitCwd && isGitRepo ? (
+          <>
+            <ChatHeaderIconButton
+              label="Offload to another machine"
+              title="Offload to another machine"
+              onClick={() => setOffloadOpen(true)}
+            >
+              <ServerIcon className="size-4" />
+            </ChatHeaderIconButton>
+            <OffloadDialog
+              open={offloadOpen}
+              onOpenChange={setOffloadOpen}
+              cwd={gitCwd}
+              context={offload}
+            />
+          </>
         ) : null}
 
         {!minimalChrome && onOpenDesignCanvas ? (

@@ -228,6 +228,7 @@ import { ProjectionSnapshotQuery } from "./orchestration/Services/ProjectionSnap
 import { shouldPublishThreadShellForEvent } from "./orchestration/threadShellEvents";
 import { ProviderDiscoveryService } from "./provider/Services/ProviderDiscoveryService";
 import { discoverSkillsCatalog, synaraSkillsDir } from "./provider/skillsCatalog";
+import { makeOffloadClient } from "./offload/offloadClient";
 import { recoverUnregisteredGitHubCheckout } from "./project/githubProjectRegistration";
 import { ProviderAdapterRegistry } from "./provider/Services/ProviderAdapterRegistry";
 import { ProviderHealth } from "./provider/Services/ProviderHealth";
@@ -289,7 +290,7 @@ import {
 } from "./remoteSessions/sessionRegistry";
 import { HostConnectionRegistryService } from "./hostConnections/registry";
 import { makeHostConnectionsPort } from "./hostConnections/port";
-import { isOwnerRole, projectProviderStatusesForWsSession } from "./wsOwnerOnly";
+import { isOwnerRole, projectProviderStatusesForWsSession, requireOwnerRole } from "./wsOwnerOnly";
 import {
   negotiateWsCompatibility,
   parseWsNegotiateSearchParams,
@@ -669,6 +670,13 @@ const makeWsRpcHandlersLayer = () =>
           Effect.catchCause((cause) => Effect.fail(toWsRpcError(cause, "Git action failed"))),
         ),
       );
+      const offloadClient = makeOffloadClient(config.baseDir);
+      const offloadCall = <A>(run: () => Promise<A>) =>
+        Effect.tryPromise({
+          try: run,
+          catch: (cause) =>
+            new WsRpcError({ message: cause instanceof Error ? cause.message : "Offload failed." }),
+        });
       const githubProjectProvisioner = yield* makeGitHubProjectProvisioner({
         homeDir: config.homeDir,
         fileSystem,
@@ -2399,6 +2407,23 @@ const makeWsRpcHandlersLayer = () =>
 
         [WS_METHODS.gitGithubRepository]: (input) =>
           rpcEffect(resolveGitHubRepository(git, input.cwd), "Failed to resolve GitHub repository"),
+        [WS_METHODS.offloadList]: (input) =>
+          rpcEffect(
+            requireOwnerRole.pipe(Effect.andThen(offloadCall(() => offloadClient.list(input.cwd)))),
+            "Failed to list offloads",
+          ),
+        [WS_METHODS.offloadStart]: (input) =>
+          rpcEffect(
+            requireOwnerRole.pipe(Effect.andThen(offloadCall(() => offloadClient.start(input)))),
+            "Failed to offload",
+          ),
+        [WS_METHODS.offloadBringBack]: (input) =>
+          rpcEffect(
+            requireOwnerRole.pipe(
+              Effect.andThen(offloadCall(() => offloadClient.bringBack(input.cwd, input.id))),
+            ),
+            "Failed to bring the work back",
+          ),
         [WS_METHODS.gitStatus]: (input) =>
           rpcEffect(gitStatusBroadcaster.getStatus(input), "Failed to read git status"),
         [WS_METHODS.gitReadWorkingTreeDiff]: (input) =>

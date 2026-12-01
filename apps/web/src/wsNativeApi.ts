@@ -244,6 +244,8 @@ function defaultBrowserTitle(url: string): string {
   }
 }
 
+const OFFLOAD_TIMEOUT_MS = 15 * 60_000;
+
 async function requestAuthJson<T>(
   path: string,
   options: {
@@ -719,6 +721,13 @@ export function createWsNativeApi(): NativeApi {
         }
         // No-op in browser - this is a desktop-only feature
       },
+    },
+    offload: {
+      list: (input) => executionRequest(WS_METHODS.offloadList, input),
+      start: (input) =>
+        executionRequest(WS_METHODS.offloadStart, input, { timeoutMs: OFFLOAD_TIMEOUT_MS }),
+      bringBack: (input) =>
+        executionRequest(WS_METHODS.offloadBringBack, input, { timeoutMs: OFFLOAD_TIMEOUT_MS }),
     },
     git: {
       githubRepository: (input) => executionRequest(WS_METHODS.gitGithubRepository, input),

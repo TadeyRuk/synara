@@ -1,0 +1,194 @@
+// FILE: offloadClient.ts
+// Purpose: Sends work to the operator's own machines listed in offload-hosts.json.
+import { randomBytes } from "node:crypto";
+import { mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+import type { OffloadJob, OffloadReceiveMeta, OffloadStartInput } from "@synara/contracts";
+
+import {
+  createSnapshot,
+  dropSnapshot,
+  importResult,
+  OFFLOAD_MAX_BUNDLE_BYTES,
+  OffloadError,
+  repoRoot,
+} from "./offloadGit.ts";
+
+interface HostConfig {
+  readonly id: string;
+  readonly label: string;
+  readonly url: string;
+  readonly secret: string;
+}
+type StoredJob = OffloadJob & { readonly root: string };
+
+async function readJson<T>(file: string, fallback: T): Promise<T> {
+  try {
+    return JSON.parse(await readFile(file, "utf8")) as T;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return fallback;
+    throw new OffloadError(`Could not read ${path.basename(file)}.`);
+  }
+}
+
+export function assertTailnetUrl(value: string): URL {
+  const url = new URL(value);
+  if (url.protocol !== "https:" || !url.hostname.endsWith(".ts.net"))
+    throw new OffloadError("Offload only connects to HTTPS addresses on your tailnet.");
+  return url;
+}
+
+async function request(host: HostConfig, pathname: string, init: RequestInit, timeoutMs: number) {
+  const url = new URL(pathname, assertTailnetUrl(host.url));
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      ...init,
+      redirect: "error",
+      headers: { ...init.headers, authorization: `Bearer ${host.secret}` },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch {
+    throw new OffloadError(
+      `${host.label} did not respond. Check that it is awake and on Tailscale.`,
+    );
+  }
+  if (!response.ok) {
+    const body = (await response.json().catch(() => null)) as { error?: unknown } | null;
+    throw new OffloadError(
+      typeof body?.error === "string"
+        ? `${host.label}: ${body.error}`
+        : `${host.label} refused the request (${response.status}).`,
+    );
+  }
+  return response;
+}
+
+/** One body: 4-byte metadata length, metadata JSON, then the Git bundle. */
+export function encodeFrame(meta: OffloadReceiveMeta, bundle: Uint8Array): Uint8Array<ArrayBuffer> {
+  const json = new TextEncoder().encode(JSON.stringify(meta));
+  const frame = new Uint8Array(4 + json.byteLength + bundle.byteLength);
+  new DataView(frame.buffer).setUint32(0, json.byteLength);
+  frame.set(json, 4);
+  frame.set(bundle, 4 + json.byteLength);
+  return frame;
+}
+
+export function makeOffloadClient(baseDir: string) {
+  const jobsFile = path.join(baseDir, "offload-jobs.json");
+  const hosts = () => readJson<HostConfig[]>(path.join(baseDir, "offload-hosts.json"), []);
+  const jobs = () => readJson<StoredJob[]>(jobsFile, []);
+  let writes: Promise<unknown> = Promise.resolve();
+  const updateJobs = (change: (current: StoredJob[]) => StoredJob[]) => {
+    const next = writes.then(async () => {
+      const temporary = `${jobsFile}.${randomBytes(4).toString("hex")}`;
+      await writeFile(temporary, JSON.stringify(change(await jobs()), null, 2), { mode: 0o600 });
+      await rename(temporary, jobsFile);
+    });
+    writes = next.catch(() => undefined);
+    return next;
+  };
+  const publicJob = ({ root: _root, ...job }: StoredJob): OffloadJob => job;
+  const findHost = async (id: string) => {
+    const host = (await hosts()).find((entry) => entry.id === id);
+    if (!host) throw new OffloadError("That machine is not set up for Offload.");
+    return host;
+  };
+  const withTemp = async <T>(run: (file: string) => Promise<T>) => {
+    const dir = await mkdtemp(path.join(tmpdir(), "synara-offload-"));
+    try {
+      return await run(path.join(dir, "work.bundle"));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  };
+
+  return {
+    list: async (cwd: string) => {
+      const root = await repoRoot(cwd).catch(() => null);
+      return {
+        hosts: (await hosts()).map(({ id, label }) => ({ id, label })),
+        jobs: (await jobs())
+          .filter((job) => job.root === root)
+          .map(publicJob)
+          .reverse()
+          .slice(0, 20),
+      };
+    },
+    start: (input: OffloadStartInput): Promise<OffloadJob> =>
+      withTemp(async (bundle) => {
+        const host = await findHost(input.hostId);
+        const id = randomBytes(6).toString("hex");
+        const { root, skipped } = await createSnapshot(input.cwd, id, bundle);
+        try {
+          if ((await stat(bundle)).size > OFFLOAD_MAX_BUNDLE_BYTES)
+            throw new OffloadError("This project is over the 200 MB Offload limit.");
+          const meta: OffloadReceiveMeta = {
+            id,
+            name:
+              path
+                .basename(root)
+                .replace(/[^A-Za-z0-9._-]+/g, "-")
+                .replace(/^\.+/, "")
+                .slice(0, 80) || "project",
+            prompt: input.prompt,
+            modelSelection: input.modelSelection,
+            runtimeMode: "approval-required",
+          };
+          const body = encodeFrame(meta, await readFile(bundle));
+          const response = await request(
+            host,
+            "/api/offload/receive",
+            {
+              method: "POST",
+              body,
+              headers: { "content-type": "application/octet-stream" },
+            },
+            600_000,
+          );
+          const { threadId } = (await response.json()) as { threadId: string };
+          const job: StoredJob = {
+            id,
+            hostId: host.id,
+            hostLabel: host.label,
+            url: new URL(`/${encodeURIComponent(threadId)}`, host.url).href,
+            title: input.prompt.split("\n")[0]!.slice(0, 80),
+            createdAt: new Date().toISOString(),
+            skipped,
+            branch: null,
+            root,
+          };
+          await updateJobs((current) => [...current, job]);
+          return publicJob(job);
+        } catch (error) {
+          await dropSnapshot(root, id);
+          throw error;
+        }
+      }),
+    bringBack: (cwd: string, id: string) =>
+      withTemp(async (bundle) => {
+        const root = await repoRoot(cwd);
+        const job = (await jobs()).find((entry) => entry.id === id && entry.root === root);
+        if (!job) throw new OffloadError("That offload does not belong to this project.");
+        const response = await request(
+          await findHost(job.hostId),
+          `/api/offload/result/${id}`,
+          { method: "GET" },
+          600_000,
+        );
+        if (Number(response.headers.get("content-length") ?? 0) > OFFLOAD_MAX_BUNDLE_BYTES)
+          throw new OffloadError("The returned work is over the 200 MB Offload limit.");
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (bytes.byteLength > OFFLOAD_MAX_BUNDLE_BYTES)
+          throw new OffloadError("The returned work is over the 200 MB Offload limit.");
+        await writeFile(bundle, bytes, { mode: 0o600 });
+        const result = await importResult(root, id, bundle);
+        await updateJobs((current) =>
+          current.map((entry) => (entry.id === id ? { ...entry, branch: result.branch } : entry)),
+        );
+        return { ...result, running: response.headers.get("x-synara-offload-running") === "1" };
+      }),
+  };
+}

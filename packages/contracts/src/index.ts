@@ -41,6 +41,7 @@ export * from "./stats";
 export * from "./settings";
 export * from "./git";
 export * from "./githubProjectProvisioning";
+export * from "./offload";
 export * from "./pullRequests";
 export * from "./pullRequestAutoFix";
 export * from "./githubInbox";

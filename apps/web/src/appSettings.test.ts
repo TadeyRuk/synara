@@ -1855,10 +1855,8 @@ describe("AppSettingsSchema", () => {
 
   it("migrates sidebar provider selections to their default account ids", () => {
     const decode = Schema.decodeSync(Schema.fromJsonString(AppSettingsSchema));
-    expect(normalizeStoredAppSettings(decode("{}")).railUsageInstanceIds).toEqual([
-      "codex",
-      "claudeAgent",
-    ]);
+    // The untouched default stays null and resolves per account in the rail.
+    expect(normalizeStoredAppSettings(decode("{}")).railUsageInstanceIds).toBeNull();
     expect(
       normalizeStoredAppSettings(decode(JSON.stringify({ railUsageProviders: ["gemini"] })))
         .railUsageInstanceIds,

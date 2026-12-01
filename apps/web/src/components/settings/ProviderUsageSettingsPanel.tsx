@@ -16,6 +16,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAppSettings, type RailUsageWindow } from "~/appSettings";
 import {
   MAX_RAIL_USAGE_ACCOUNTS,
+  railUsageSelection,
   getRailUsageAccounts,
   resolveRailUsageAccounts,
   toggleRailUsageAccount,
@@ -213,11 +214,12 @@ export function ProviderUsageSettingsPanel() {
     t,
   );
   // Disabled accounts keep their saved choice; only deleted accounts are discarded.
-  const savedRailUsageInstanceIds = (
-    settings.railUsageInstanceIds ?? settings.railUsageProviders
+  const savedRailUsageInstanceIds = railUsageSelection(
+    settings.railUsageInstanceIds,
+    railUsageAccounts,
   ).filter((instanceId) => providerInstances.has(instanceId));
   const railUsageInstanceIds = resolveRailUsageAccounts(
-    settings.railUsageInstanceIds ?? settings.railUsageProviders,
+    railUsageSelection(settings.railUsageInstanceIds, railUsageAccounts),
     railUsageAccounts,
   ).map((account) => account.instance.instanceId);
   const railUsageFull = railUsageInstanceIds.length >= MAX_RAIL_USAGE_ACCOUNTS;

@@ -10,8 +10,14 @@ import type { RailUsageWindow } from "~/appSettings";
 import { providerAccountQualifiedLabel } from "~/lib/providerInstancePresentation";
 import type { ProviderUsageDisplayRow } from "~/lib/providerUsageDisplay";
 
-/** The rail is one icon wide, so only a couple of rings fit above the Help button. */
-export const MAX_RAIL_USAGE_ACCOUNTS = 2;
+/** Keeps the rings from crowding out the rail's own buttons in a short window. */
+export const MAX_RAIL_USAGE_ACCOUNTS = 6;
+
+const DEFAULT_RAIL_USAGE_PROVIDERS: ReadonlyArray<ProviderKind> = [
+  "codex",
+  "claudeAgent",
+  "cursor",
+];
 
 export interface RailUsageAccount {
   readonly instance: ResolvedProviderInstance;
@@ -49,6 +55,21 @@ export function getRailUsageAccounts(
       };
     });
   });
+}
+
+/** Until accounts are chosen in Settings: Codex, every Claude account, and Cursor. */
+export function railUsageSelection(
+  selected: ReadonlyArray<ProviderInstanceId> | null,
+  available: ReadonlyArray<RailUsageAccount>,
+): ReadonlyArray<ProviderInstanceId> {
+  return (
+    selected ??
+    DEFAULT_RAIL_USAGE_PROVIDERS.flatMap((provider) =>
+      available
+        .filter(({ instance }) => instance.driver === provider)
+        .map(({ instance }) => instance.instanceId),
+    )
+  );
 }
 
 /** Stored selection → unique available accounts, capped after dropping stale ids. */

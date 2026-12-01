@@ -5,10 +5,13 @@ import { resolveEnvironmentProviderUsageSummary } from "./chat/environment/Envir
 
 import { deriveProviderUsageDisplayRows } from "~/lib/providerUsageDisplay";
 
+import { upgradeRailUsage } from "~/appSettings";
+
 import {
   MAX_RAIL_USAGE_ACCOUNTS,
   getRailUsageAccounts,
   railUsageRingTone,
+  railUsageSelection,
   selectRailUsageRows,
   resolveRailUsageAccounts,
   toggleRailUsageAccount,
@@ -43,7 +46,7 @@ describe("rail usage accounts", () => {
     expect(toggleRailUsageAccount(added, "opencode", false, visible)).toEqual(saved);
     expect(
       resolveRailUsageAccounts(added, accounts).map((account) => account.instance.instanceId),
-    ).toEqual(saved);
+    ).toEqual(added);
   });
 
   it("allows two accounts of the same provider and distinguishes their names", () => {
@@ -61,16 +64,51 @@ describe("rail usage accounts", () => {
   it("drops duplicate, removed, and disabled accounts before applying the cap", () => {
     expect(
       selectedIds(["removed", "claude_disabled", "codex", "codex", "claude_work", "cursor"]),
-    ).toEqual(["codex", "claude_work"]);
-    expect(selectedIds(["codex", "claudeAgent", "claude_work"]).length).toBe(
-      MAX_RAIL_USAGE_ACCOUNTS,
-    );
+    ).toEqual(["codex", "claude_work", "cursor"]);
+    expect(selectedIds(["codex", "claudeAgent", "claude_work", "cursor"])).toEqual([
+      "codex",
+      "claudeAgent",
+      "claude_work",
+      "cursor",
+    ]);
+    expect(
+      selectedIds(["codex", "claudeAgent", "claude_work", "cursor", "grok", "droid", "opencode"]),
+    ).toHaveLength(MAX_RAIL_USAGE_ACCOUNTS);
     expect(selectedIds([])).toEqual([]);
   });
 
   it("keeps single-account provider labels and default account routing", () => {
     expect(resolveRailUsageAccounts(["codex"], accounts)[0]?.label).toBe("Codex");
     expect(selectedIds(["codex", "claudeAgent"])).toEqual(["codex", "claudeAgent"]);
+  });
+});
+
+describe("railUsageSelection", () => {
+  const available = getRailUsageAccounts(
+    deriveProviderInstances({
+      ...DEFAULT_SERVER_SETTINGS_VIEW,
+      providerInstances: { claude_work: { driver: "claudeAgent", displayName: "Work" } },
+    }),
+  );
+  it("defaults to Codex, every Claude account and Cursor, and respects saved choices", () => {
+    expect(railUsageSelection(null, available)).toEqual([
+      "codex",
+      "claudeAgent",
+      "claude_work",
+      "cursor",
+    ]);
+    expect(railUsageSelection([], available)).toEqual([]);
+    expect(railUsageSelection(["codex"], available)).toEqual(["codex"]);
+  });
+  it("upgrades only the untouched old default, once", () => {
+    const old = {
+      railUsageInstanceIds: ["codex", "claudeAgent"],
+      railUsageProviders: ["codex", "claudeAgent"] as const,
+      railUsageUpgraded: false,
+    };
+    expect(upgradeRailUsage(old).railUsageInstanceIds).toBeNull();
+    expect(upgradeRailUsage({ ...old, railUsageInstanceIds: [] }).railUsageInstanceIds).toEqual([]);
+    expect(upgradeRailUsage({ ...old, railUsageUpgraded: true })).toEqual({});
   });
 });
 
@@ -92,9 +130,8 @@ describe("toggleRailUsageAccount", () => {
   });
 
   it("ignores another account past the cap", () => {
-    expect(
-      toggleRailUsageAccount(["claudeAgent", "claude_work"], "codex", true, available),
-    ).toEqual(["claudeAgent", "claude_work"]);
+    const full = ["claudeAgent", "claude_work", "cursor", "grok", "droid", "opencode"];
+    expect(toggleRailUsageAccount(full, "codex", true, available)).toEqual(full);
   });
 });
 

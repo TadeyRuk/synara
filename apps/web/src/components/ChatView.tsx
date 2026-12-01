@@ -7003,6 +7003,11 @@ export default function ChatView({
                 : undefined
           }
           activeThreadId={activeThread.id}
+          offload={
+            isEditorRail || isContainerLandingProject
+              ? null
+              : { modelSelection: activeThread.modelSelection, messages: activeThread.messages }
+          }
           activeThreadTitle={activeThreadDisplayTitle}
           activeThreadEntryPoint={terminalState.entryPoint}
           activeProvider={activeThread.session?.provider ?? activeThread.modelSelection.provider}

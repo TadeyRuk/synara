@@ -284,6 +284,7 @@ import {
   GitHubProjectProvisionInput,
   GitHubProjectProvisionProgressEvent,
 } from "./githubProjectProvisioning";
+import { OffloadBringBackInput, OffloadListInput, OffloadStartInput } from "./offload";
 
 const HostsEntityId = boundedTrimmedNonEmptyString(256);
 
@@ -343,6 +344,11 @@ export const WS_METHODS = {
 
   // Shell methods
   shellOpenInEditor: "shell.openInEditor",
+
+  // Offload methods
+  offloadList: "offload.list",
+  offloadStart: "offload.start",
+  offloadBringBack: "offload.bringBack",
 
   // Git methods
   gitPull: "git.pull",
@@ -705,6 +711,11 @@ const WebSocketRequestBody = Schema.Union([
 
   // Shell methods
   tagRequestBody(WS_METHODS.shellOpenInEditor, OpenInEditorInput),
+
+  // Offload methods
+  tagRequestBody(WS_METHODS.offloadList, OffloadListInput),
+  tagRequestBody(WS_METHODS.offloadStart, OffloadStartInput),
+  tagRequestBody(WS_METHODS.offloadBringBack, OffloadBringBackInput),
 
   // Git methods
   tagRequestBody(WS_METHODS.gitPull, GitPullInput),

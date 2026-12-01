@@ -246,6 +246,12 @@ import type {
   GitHubProjectProvisionResult,
 } from "./githubProjectProvisioning";
 import type {
+  OffloadBringBackResult,
+  OffloadJob,
+  OffloadListResult,
+  OffloadStartInput,
+} from "./offload";
+import type {
   PullRequestActionInput,
   PullRequestActionResult,
   PullRequestCommentInput,
@@ -1390,6 +1396,11 @@ export interface NativeApi {
     openInEditor: (cwd: string, editor: EditorId) => Promise<void>;
     openExternal: (url: string) => Promise<void>;
     showInFolder: (path: string) => Promise<void>;
+  };
+  offload: {
+    list: (input: { cwd: string }) => Promise<OffloadListResult>;
+    start: (input: OffloadStartInput) => Promise<OffloadJob>;
+    bringBack: (input: { cwd: string; id: string }) => Promise<OffloadBringBackResult>;
   };
   git: {
     // Existing branch/worktree API
