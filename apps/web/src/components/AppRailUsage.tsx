@@ -24,6 +24,7 @@ import {
   railUsageSelection,
   resolveRailUsageAccounts,
   selectRailUsageRows,
+  toggleRailUsageAccount,
   type RailUsageAccount,
   type RailUsageRingTone,
 } from "./AppRailUsage.logic";
@@ -37,6 +38,10 @@ import {
   SIDEBAR_HOVER_CARD_SURFACE_CLASS_NAME,
   SIDEBAR_HOVER_CARD_TRIGGER_PROPS,
 } from "./sidebarHoverCardStyles";
+import { ComposerPickerMenuPopup } from "./chat/ComposerPickerMenuPopup";
+import { IconButton } from "./ui/icon-button";
+import { Menu, MenuCheckboxItem, MenuTrigger } from "./ui/menu";
+import { PlusIcon } from "~/lib/icons";
 import { PreviewCard, PreviewCardPopup, PreviewCardTrigger } from "./ui/preview-card";
 import { StatusChip } from "./ui/status-chip";
 import { useTranslation } from "~/i18n";
@@ -60,11 +65,13 @@ function AppRailUsageRing({
   account,
   snapshot,
   window,
+  loaded,
   onOpenUsageSettings,
 }: {
   account: RailUsageAccount;
   snapshot: ServerProviderUsageSnapshot | undefined;
   window: RailUsageWindow;
+  loaded: boolean;
   onOpenUsageSettings: () => void;
 }) {
   const { t } = useTranslation();
@@ -76,10 +83,12 @@ function AppRailUsageRing({
     providerSnapshot: snapshot ?? null,
   });
 
-  // A failed or signed-out fetch keeps a dimmed, empty ring (its card says why), so an account
-  // does not silently vanish. Still loading or no usage source means no ring.
-  const unavailable = snapshot?.status === "error" || snapshot?.status === "needs-auth";
-  if (!unavailable && model.rows.length === 0 && model.usageLines.length === 0) {
+  // A chosen account without usage (failed, signed out, or nothing reported) keeps a dimmed,
+  // empty ring whose card says why, so it never silently vanishes.
+  const empty = model.rows.length === 0 && model.usageLines.length === 0;
+  const unavailable =
+    snapshot?.status === "error" || snapshot?.status === "needs-auth" || (loaded && empty);
+  if (!unavailable && empty) {
     return null;
   }
 
@@ -213,7 +222,7 @@ function AppRailUsageRing({
 /** Sits above Help: a ring per selected account, with the windows chosen in Settings → Usage. */
 export function AppRailUsage({ onOpenUsageSettings }: { onOpenUsageSettings: () => void }) {
   const { t } = useTranslation();
-  const { settings } = useAppSettings();
+  const { settings, updateSettings } = useAppSettings();
   const settingsQuery = useQuery(serverSettingsQueryOptions());
   const available = getRailUsageAccounts(
     deriveProviderInstances(settingsQuery.data ?? DEFAULT_SERVER_SETTINGS_VIEW),
@@ -237,12 +246,10 @@ export function AppRailUsage({ onOpenUsageSettings }: { onOpenUsageSettings: () 
     }),
   );
 
-  if (accounts.length === 0) {
-    return null;
-  }
+  const selected = railUsageSelection(settings.railUsageInstanceIds, available);
 
   return (
-    <>
+    <div className="flex max-h-[45vh] shrink-0 flex-col items-center gap-1 overflow-x-hidden overflow-y-auto">
       {accounts.map((account) => (
         <AppRailUsageRing
           key={account.instance.instanceId}
@@ -256,9 +263,53 @@ export function AppRailUsage({ onOpenUsageSettings }: { onOpenUsageSettings: () 
               (entry.instanceId ?? entry.provider) === account.instance.instanceId,
           )}
           window={settings.railUsageWindow}
+          loaded={
+            account.instance.driver === "antigravity"
+              ? antigravityUsage.isFetched
+              : otherUsage.isFetched
+          }
           onOpenUsageSettings={onOpenUsageSettings}
         />
       ))}
-    </>
+      <Menu modal={false}>
+        <MenuTrigger
+          render={
+            <IconButton
+              variant="ghost"
+              size="icon-xs"
+              label="Choose usage rings"
+              tooltip="Choose usage rings"
+              tooltipSide="right"
+              className="shrink-0 text-muted-foreground"
+            >
+              <PlusIcon className="size-3.5" />
+            </IconButton>
+          }
+        />
+        <ComposerPickerMenuPopup align="end" side="right" className="w-56 min-w-56">
+          {available.map(({ instance, label }) => (
+            <MenuCheckboxItem
+              key={instance.instanceId}
+              checked={selected.includes(instance.instanceId)}
+              closeOnClick={false}
+              onCheckedChange={(checked) =>
+                updateSettings({
+                  railUsageInstanceIds: toggleRailUsageAccount(
+                    selected,
+                    instance.instanceId,
+                    checked,
+                  ),
+                })
+              }
+            >
+              <span className="flex items-center gap-2">
+                <ProviderIcon provider={instance.driver} className="size-3.5 shrink-0" />
+                <span className="truncate">{label}</span>
+              </span>
+            </MenuCheckboxItem>
+          ))}
+        </ComposerPickerMenuPopup>
+      </Menu>
+    </div>
   );
 }

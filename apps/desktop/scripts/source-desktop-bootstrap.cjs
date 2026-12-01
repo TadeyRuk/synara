@@ -22,6 +22,7 @@ try {
       "SYNARA_REMOTE_HOME",
       "SYNARA_DESKTOP_FLAVOR",
       "SYNARA_SOURCE_DESKTOP_BUILD_MARKER",
+      "SYNARA_DESIGN_CANVAS",
       "VITE_DEV_SERVER_URL",
     ]) {
       const value = configuration[name];

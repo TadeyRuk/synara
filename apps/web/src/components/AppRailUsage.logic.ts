@@ -10,9 +10,6 @@ import type { RailUsageWindow } from "~/appSettings";
 import { providerAccountQualifiedLabel } from "~/lib/providerInstancePresentation";
 import type { ProviderUsageDisplayRow } from "~/lib/providerUsageDisplay";
 
-/** Keeps the rings from crowding out the rail's own buttons in a short window. */
-export const MAX_RAIL_USAGE_ACCOUNTS = 6;
-
 const DEFAULT_RAIL_USAGE_PROVIDERS: ReadonlyArray<ProviderKind> = [
   "codex",
   "claudeAgent",
@@ -72,38 +69,29 @@ export function railUsageSelection(
   );
 }
 
-/** Stored selection → unique available accounts, capped after dropping stale ids. */
+/** Stored selection → unique available accounts, without stale ids. */
 export function resolveRailUsageAccounts(
   selected: ReadonlyArray<ProviderInstanceId>,
   available: ReadonlyArray<RailUsageAccount>,
 ): ReadonlyArray<RailUsageAccount> {
   const byId = new Map(available.map((account) => [account.instance.instanceId, account]));
-  return [...new Set(selected)]
-    .flatMap((instanceId) => {
-      const account = byId.get(instanceId);
-      return account ? [account] : [];
-    })
-    .slice(0, MAX_RAIL_USAGE_ACCOUNTS);
+  return [...new Set(selected)].flatMap((instanceId) => {
+    const account = byId.get(instanceId);
+    return account ? [account] : [];
+  });
 }
 
-/** Next selection after a Settings toggle; an account past the cap is ignored. */
+/** Next selection after an account is switched on or off. */
 export function toggleRailUsageAccount(
   selected: ReadonlyArray<ProviderInstanceId>,
   instanceId: ProviderInstanceId,
   enabled: boolean,
-  available: ReadonlyArray<RailUsageAccount>,
 ): ReadonlyArray<ProviderInstanceId> {
   const current = [...new Set(selected)];
   if (!enabled) {
     return current.filter((entry) => entry !== instanceId);
   }
-  if (
-    current.includes(instanceId) ||
-    resolveRailUsageAccounts(current, available).length >= MAX_RAIL_USAGE_ACCOUNTS
-  ) {
-    return current;
-  }
-  return [...current, instanceId];
+  return current.includes(instanceId) ? current : [...current, instanceId];
 }
 
 /**

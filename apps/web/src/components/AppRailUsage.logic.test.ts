@@ -8,7 +8,6 @@ import { deriveProviderUsageDisplayRows } from "~/lib/providerUsageDisplay";
 import { upgradeRailUsage } from "~/appSettings";
 
 import {
-  MAX_RAIL_USAGE_ACCOUNTS,
   getRailUsageAccounts,
   railUsageRingTone,
   railUsageSelection,
@@ -41,9 +40,9 @@ describe("rail usage accounts", () => {
         (account) => account.instance.instanceId,
       ),
     ).toEqual(["opencode"]);
-    const added = toggleRailUsageAccount(saved, "opencode", true, visible);
+    const added = toggleRailUsageAccount(saved, "opencode", true);
     expect(added).toEqual(["codex", "claudeAgent", "opencode"]);
-    expect(toggleRailUsageAccount(added, "opencode", false, visible)).toEqual(saved);
+    expect(toggleRailUsageAccount(added, "opencode", false)).toEqual(saved);
     expect(
       resolveRailUsageAccounts(added, accounts).map((account) => account.instance.instanceId),
     ).toEqual(added);
@@ -61,7 +60,7 @@ describe("rail usage accounts", () => {
     ]);
   });
 
-  it("drops duplicate, removed, and disabled accounts before applying the cap", () => {
+  it("drops duplicate, removed, and disabled accounts without a cap", () => {
     expect(
       selectedIds(["removed", "claude_disabled", "codex", "codex", "claude_work", "cursor"]),
     ).toEqual(["codex", "claude_work", "cursor"]);
@@ -73,7 +72,7 @@ describe("rail usage accounts", () => {
     ]);
     expect(
       selectedIds(["codex", "claudeAgent", "claude_work", "cursor", "grok", "droid", "opencode"]),
-    ).toHaveLength(MAX_RAIL_USAGE_ACCOUNTS);
+    ).toHaveLength(7);
     expect(selectedIds([])).toEqual([]);
   });
 
@@ -120,18 +119,13 @@ describe("toggleRailUsageAccount", () => {
     }),
   );
   it("adds a second Claude account while there is room and removes it again", () => {
-    expect(toggleRailUsageAccount(["claudeAgent"], "claude_work", true, available)).toEqual([
+    expect(toggleRailUsageAccount(["claudeAgent"], "claude_work", true)).toEqual([
       "claudeAgent",
       "claude_work",
     ]);
-    expect(
-      toggleRailUsageAccount(["claudeAgent", "claude_work"], "claudeAgent", false, available),
-    ).toEqual(["claude_work"]);
-  });
-
-  it("ignores another account past the cap", () => {
-    const full = ["claudeAgent", "claude_work", "cursor", "grok", "droid", "opencode"];
-    expect(toggleRailUsageAccount(full, "codex", true, available)).toEqual(full);
+    expect(toggleRailUsageAccount(["claudeAgent", "claude_work"], "claudeAgent", false)).toEqual([
+      "claude_work",
+    ]);
   });
 });
 

@@ -15,7 +15,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { useAppSettings, type RailUsageWindow } from "~/appSettings";
 import {
-  MAX_RAIL_USAGE_ACCOUNTS,
   railUsageSelection,
   getRailUsageAccounts,
   resolveRailUsageAccounts,
@@ -222,7 +221,6 @@ export function ProviderUsageSettingsPanel() {
     railUsageSelection(settings.railUsageInstanceIds, railUsageAccounts),
     railUsageAccounts,
   ).map((account) => account.instance.instanceId);
-  const railUsageFull = railUsageInstanceIds.length >= MAX_RAIL_USAGE_ACCOUNTS;
   const usageQuery = useQuery(serverAllProviderUsageQueryOptions());
   const refreshMutation = useMutation({
     mutationFn: () => fetchAllProviderUsage({ forceRefresh: true }),
@@ -253,10 +251,7 @@ export function ProviderUsageSettingsPanel() {
 
   const appUsageSettings = (
     <>
-      <SettingsSection
-        translateTitle={false}
-        title={t("settings:sidebarUsageAccountLimit", { count: MAX_RAIL_USAGE_ACCOUNTS })}
-      >
+      <SettingsSection translateTitle={false} title={t("settings:sidebarUsageRings")}>
         {railUsageAccounts.map(({ instance, label }) => {
           const checked = railUsageInstanceIds.includes(instance.instanceId);
           return (
@@ -275,14 +270,13 @@ export function ProviderUsageSettingsPanel() {
               actions={
                 <Switch
                   checked={checked}
-                  disabled={serverSettingsQuery.isPending || (!checked && railUsageFull)}
+                  disabled={serverSettingsQuery.isPending}
                   onCheckedChange={(next) =>
                     updateSettings({
                       railUsageInstanceIds: toggleRailUsageAccount(
                         savedRailUsageInstanceIds,
                         instance.instanceId,
                         Boolean(next),
-                        railUsageAccounts,
                       ),
                     })
                   }
