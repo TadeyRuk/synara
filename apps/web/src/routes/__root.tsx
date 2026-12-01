@@ -181,6 +181,7 @@ import { usePreloadRouteChunks } from "../hooks/usePreloadRouteChunks";
 import { useSyncDesktopTopBarTrafficLightGutterZoom } from "../hooks/useDesktopTopBarGutter";
 import { useTheme } from "../hooks/useTheme";
 import { useNativeFontSmoothing } from "../hooks/useNativeFontSmoothing";
+import { useReduceEffects } from "../hooks/useReduceEffects";
 import {
   invalidateGitQueries,
   refreshGitQueriesForCwdsAfterActivity,
@@ -333,6 +334,7 @@ function RootRouteView() {
   useDesktopAppIcon();
   usePreloadRouteChunks();
   useNativeFontSmoothing();
+  useReduceEffects();
   useSyncDesktopTopBarTrafficLightGutterZoom();
   useTheme();
   const [compatibilityIssue, setCompatibilityIssue] = useState<WsCompatibilityError | null>(() =>

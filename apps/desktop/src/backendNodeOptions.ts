@@ -11,6 +11,10 @@ const MAX_BACKEND_OLD_SPACE_MB = 8192;
 // clamped: a typo like "64" must not give the backend a heap it cannot boot with.
 const MIN_CONFIGURED_OLD_SPACE_MB = 1024;
 const MAX_CONFIGURED_OLD_SPACE_MB = 32768;
+// Small machines: V8 otherwise commits far more young-generation space than the idle server uses.
+const SMALL_MEMORY_BYTES = 16 * 1024 * MB;
+const SMALL_MACHINE_SEMI_SPACE_MB = 8;
+const SEMI_SPACE_FLAG_PATTERN = /(?:^|\s)--max[-_]semi[-_]space[-_]size(?:=|\s|$)/;
 const OLD_SPACE_FLAG_PATTERN = /(?:^|\s)--max[-_]old[-_]space[-_]size(?:=|\s|$)/;
 
 function parseConfiguredOldSpaceMb(value: string | null | undefined): number | null {
@@ -56,11 +60,17 @@ export function resolveBackendNodeArgs(input: {
   readonly existingNodeOptions?: string | undefined;
   readonly totalMemoryBytes: number;
 }): string[] {
-  return withBackendHeapLimitArg(
+  const heapArgs = withBackendHeapLimitArg(
     input.existingNodeOptions,
     resolveBackendMaxOldSpaceMb({
       configuredMb: input.configuredMaxOldSpaceMb,
       totalMemoryBytes: input.totalMemoryBytes,
     }),
   );
+  const keepsDefaultYoungGeneration =
+    input.totalMemoryBytes > SMALL_MEMORY_BYTES ||
+    SEMI_SPACE_FLAG_PATTERN.test(input.existingNodeOptions ?? "");
+  return keepsDefaultYoungGeneration
+    ? heapArgs
+    : [...heapArgs, `--max-semi-space-size=${SMALL_MACHINE_SEMI_SPACE_MB}`];
 }

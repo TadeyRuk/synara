@@ -428,6 +428,8 @@ export const AppSettingsSchema = Schema.Struct({
   openCodeServerPasswordConfigured: Schema.Boolean.pipe(withDefaults(() => false)),
   openCodeExperimentalWebSockets: Schema.Boolean.pipe(withDefaults(() => false)),
   defaultThreadEnvMode: EnvMode.pipe(withDefaults(() => "local" as const satisfies EnvMode)),
+  // Drops blurs and edge fades, which hold GPU memory.
+  reduceEffects: Schema.Boolean.pipe(withDefaults(() => false)),
   anchorSentMessagesToTop: Schema.Boolean.pipe(withDefaults(() => true)),
   // When false, the desktop chat header shows the plain thread title instead of the
   // open-thread tab strip.

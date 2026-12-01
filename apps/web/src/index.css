@@ -4242,3 +4242,34 @@ diffs-container {
 :root:not(.dark) [data-empty-chat-backdrop-host] [data-empty-chat-backdrop-quiet] * {
   color: color-mix(in oklab, var(--foreground) 35%, black);
 }
+
+/* ─── Reduce effects (Settings › Appearance) ──────────────────────────────────────
+   Every blur and mask needs its own GPU surface. Icons are drawn with masks too, so only the
+   decorative fades go; surfaces that relied on a blur turn opaque so text never reads through. */
+:root[data-reduce-effects="true"] {
+  --composer-glass-filter: none;
+  --composer-glass-opacity: 100%;
+  --composer-glass-stacked-opacity: 100%;
+}
+
+:root[data-reduce-effects="true"] *,
+:root[data-reduce-effects="true"] *::before,
+:root[data-reduce-effects="true"] *::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+:root[data-reduce-effects="true"]
+  :is(.truncate-fade, .scroll-edge-fade, [class*="scroll-fade"]):not(.bg-current) {
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
+}
+
+:root[data-reduce-effects="true"] .truncate-fade {
+  text-overflow: ellipsis;
+}
+
+:root[data-reduce-effects="true"]
+  :is(.app-popup-surface, .composer-picker-menu-surface, .chat-composer-surface) {
+  background: var(--popover) !important;
+}

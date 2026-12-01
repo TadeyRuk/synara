@@ -71,6 +71,7 @@ export function useSettingsRestoreDefaults({
     ...(settings.defaultThreadEnvMode !== defaults.defaultThreadEnvMode
       ? ["settings:changed_newThreadMode"]
       : []),
+    ...(settings.reduceEffects !== defaults.reduceEffects ? ["Reduce effects"] : []),
     ...(settings.anchorSentMessagesToTop !== defaults.anchorSentMessagesToTop
       ? ["settings:moveSentMessagesToTop"]
       : []),

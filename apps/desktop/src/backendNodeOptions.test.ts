@@ -67,3 +67,14 @@ describe("resolveBackendNodeArgs", () => {
     ).toEqual(["--max-old-space-size=6144"]);
   });
 });
+
+describe("small-machine memory limits", () => {
+  it("shrinks the young generation on machines up to 16 GB, unless already set", () => {
+    const args = (memory: number, existingNodeOptions?: string) =>
+      resolveBackendNodeArgs({ totalMemoryBytes: gb(memory), existingNodeOptions });
+    expect(args(8)).toContain("--max-semi-space-size=8");
+    expect(args(16)).toContain("--max-semi-space-size=8");
+    expect(args(24).join()).not.toContain("semi");
+    expect(args(8, "--max-semi-space-size=32").join()).not.toContain("semi");
+  });
+});

@@ -711,6 +711,15 @@ export function AppearanceSettingsView(binding: AppSettingsBinding) {
             ariaLabel="settings:enableFontSmoothing"
           />
         ) : null}
+        <BooleanSettingRow
+          {...binding}
+          id="setting-reduce-effects"
+          settingKey="reduceEffects"
+          title="Reduce effects"
+          description="Turn off blurs and faded edges to use less graphics memory."
+          resetLabel="Reduce effects"
+          ariaLabel="Reduce effects"
+        />
       </SettingsSection>
     </div>
   );

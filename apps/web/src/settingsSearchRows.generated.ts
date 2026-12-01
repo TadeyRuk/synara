@@ -241,6 +241,12 @@ export const GENERATED_SETTINGS_SEARCH_ROWS: readonly GeneratedSettingsSearchRow
     description: "settings:useMacOSStyleAntialiasingForLighterCrisperTextRendering",
   },
   {
+    target: "setting-reduce-effects",
+    section: "appearance",
+    title: "Reduce effects",
+    description: "Turn off blurs and faded edges to use less graphics memory.",
+  },
+  {
     target: "setting-follow-up-behavior",
     section: "behavior",
     title: "settings:followUpBehavior",
