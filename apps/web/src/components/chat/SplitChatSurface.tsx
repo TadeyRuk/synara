@@ -18,6 +18,7 @@ import { SplitPaneLayout } from "./SplitPaneLayout";
 import { ProviderIcon } from "../ProviderIcon";
 import { EnvironmentRow } from "./environment/EnvironmentRow";
 import { PanelStateMessage } from "./PanelStateMessage";
+import { Button } from "../ui/button";
 import { SearchInput } from "../ui/search-input";
 import { MUTED_LABEL_TEXT_CLASS_NAME } from "~/surfaceStyles";
 import {
@@ -519,6 +520,7 @@ function SplitPaneSurface(props: {
 // Module-level and shell-only: this surface only reads shell fields (title, projectId,
 // modelSelection, timestamps, sidechatSourceThreadId), so subscribing to full threads would
 // rebuild every thread's message/activity lists on each streaming flush for no benefit.
+const NO_COLLAPSED_PANES: PaneId[] = [];
 const selectThreadShells = createThreadShellsSelector();
 
 export function SplitChatSurface(props: { splitViewId: SplitViewId; routeThreadId: ThreadId }) {
@@ -921,6 +923,8 @@ export function SplitChatSurface(props: { splitViewId: SplitViewId; routeThreadI
     });
   };
 
+  const collapsedPaneIds = activeSplitView.collapsedPaneIds ?? NO_COLLAPSED_PANES;
+
   const renderLeaf = ({ leaf }: { leaf: LeafPane }): ReactNode => {
     const isFocused = leaf.id === activeSplitView.focusedPaneId;
     const excluded = new Set<ThreadId>(splitThreadIds);
@@ -967,11 +971,33 @@ export function SplitChatSurface(props: { splitViewId: SplitViewId; routeThreadI
 
   return (
     <div className={cn(CHAT_MAIN_VIEWPORT_SHELL_CLASS_NAME, CHAT_MAIN_CONTENT_SURFACE_CLASS_NAME)}>
-      <SplitPaneLayout
-        pane={activeSplitView.root}
-        renderLeaf={renderLeaf}
-        onSetRatio={handleSetRatio}
-      />
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <SplitPaneLayout
+          pane={activeSplitView.root}
+          collapsedPaneIds={collapsedPaneIds}
+          renderLeaf={renderLeaf}
+          onSetRatio={handleSetRatio}
+        />
+        {collapsedPaneIds.length > 0 ? (
+          <div
+            role="toolbar"
+            aria-label="Collapsed chats"
+            className="flex shrink-0 gap-1 overflow-x-auto border-t border-border px-2 py-1"
+          >
+            {collapsedPaneIds.map((paneId) => {
+              const leaf = findLeafPaneById(activeSplitView.root, paneId);
+              const thread = threads.find((entry) => entry.id === leaf?.threadId);
+              return leaf ? (
+                <Button key={paneId} size="xs" variant="ghost" onClick={() => setPaneFocus(paneId)}>
+                  <span className="max-w-48 truncate">
+                    {thread ? resolveThreadPickerTitle(thread.title) : "Empty pane"}
+                  </span>
+                </Button>
+              ) : null;
+            })}
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }

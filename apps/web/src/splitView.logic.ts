@@ -118,6 +118,15 @@ export function layoutSplitPanes(root: Pane): SplitPaneLayout {
   return layout;
 }
 
+/** The tree without its collapsed panes, or the whole tree when none would be left. */
+export function withoutCollapsedPanes(root: Pane, collapsed: readonly PaneId[]): Pane {
+  let visible: Pane | null = root;
+  for (const id of collapsed) {
+    if (visible) visible = removeLeafByPaneId(visible, id).nextRoot;
+  }
+  return visible ?? root;
+}
+
 // --- pane mutation (immutable) ---
 
 // Returns a new tree where the pane with paneId is replaced. Preserves identity when nothing changes.

@@ -16,6 +16,7 @@ import {
   findSplitNodeById,
   layoutSplitPanes,
   replacePaneInTree,
+  withoutCollapsedPanes,
   type PaneRect,
 } from "../../splitView.logic";
 import { type LeafPane, type Pane, type PaneId, type SplitDirection } from "../../splitViewStore";
@@ -136,6 +137,7 @@ function paneRectStyle(rect: PaneRect): CSSProperties {
 // that holds the divider, which reads that frame to turn a drag into a ratio.
 export function SplitPaneLayout(props: {
   pane: Pane;
+  collapsedPaneIds?: readonly PaneId[];
   renderLeaf: (input: { leaf: LeafPane }) => ReactNode;
   onSetRatio: (nodeId: PaneId, ratio: number) => void;
 }) {
@@ -151,26 +153,38 @@ export function SplitPaneLayout(props: {
   const layout = useMemo(() => {
     const node =
       preview?.pane === props.pane ? findSplitNodeById(props.pane, preview.nodeId) : null;
-    return node && preview
-      ? layoutSplitPanes(replacePaneInTree(props.pane, node.id, { ...node, ratio: preview.ratio }))
-      : committedLayout;
-  }, [props.pane, preview, committedLayout]);
+    const root =
+      node && preview
+        ? replacePaneInTree(props.pane, node.id, { ...node, ratio: preview.ratio })
+        : props.pane;
+    return layoutSplitPanes(withoutCollapsedPanes(root, props.collapsedPaneIds ?? []));
+  }, [props.pane, props.collapsedPaneIds, preview]);
+  // Collapsed panes keep their place in the list, so their chats stay mounted.
+  const rectByPaneId = new Map(layout.leaves.map(({ leaf, rect }) => [leaf.id, rect]));
+  const fullRect: PaneRect = { left: 0, top: 0, width: 1, height: 1 };
   return (
     <div data-split-container="true" className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
-      {layout.leaves.map(({ leaf, rect }) => (
-        <div
-          key={leaf.id}
-          className="absolute flex min-h-0 min-w-0 overflow-hidden"
-          style={{
-            ...paneRectStyle(rect),
-            // A leading edge inside the surface is a divider's line; leave it that pixel.
-            paddingLeft: rect.left > 0 ? 1 : 0,
-            paddingTop: rect.top > 0 ? 1 : 0,
-          }}
-        >
-          {contentByPaneId.get(leaf.id)}
-        </div>
-      ))}
+      {committedLayout.leaves.map(({ leaf }) => {
+        const visibleRect = rectByPaneId.get(leaf.id);
+        const rect = visibleRect ?? fullRect;
+        return (
+          <div
+            key={leaf.id}
+            hidden={!visibleRect}
+            inert={!visibleRect}
+            className="absolute flex min-h-0 min-w-0 overflow-hidden"
+            style={{
+              ...paneRectStyle(rect),
+              ...(visibleRect ? {} : { display: "none" }),
+              // A leading edge inside the surface is a divider's line; leave it that pixel.
+              paddingLeft: rect.left > 0 ? 1 : 0,
+              paddingTop: rect.top > 0 ? 1 : 0,
+            }}
+          >
+            {contentByPaneId.get(leaf.id)}
+          </div>
+        );
+      })}
       {layout.splits.map(({ node, rect }) => (
         <div key={node.id} className="pointer-events-none absolute" style={paneRectStyle(rect)}>
           <SplitDivider

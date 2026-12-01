@@ -1,12 +1,11 @@
 // FILE: OffloadSidebarSection.tsx
 // Purpose: Lists chats running on the operator's other machines under the local ones.
-import type { OffloadChatSummary, ProviderKind } from "@synara/contracts";
+import type { ProviderKind } from "@synara/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { DISCLOSURE_INNER_CLASS, disclosureShellClassName } from "~/lib/disclosureMotion";
 import { cn } from "~/lib/utils";
-import { readNativeApi } from "../nativeApi";
 import {
   SIDEBAR_HEADER_ROW_CLASS_NAME,
   SIDEBAR_ROW_HOVER_CLASS_NAME,
@@ -14,6 +13,7 @@ import {
   SIDEBAR_THREAD_ROW_BASE_CLASS_NAME,
 } from "../sidebarRowStyles";
 import { OffloadChatDialog, type OffloadChatTarget } from "./OffloadChatDialog";
+import { OFFLOAD_STATUS, offloadChatsQueryOptions } from "./offloadChats";
 import { ProviderIcon } from "./ProviderIcon";
 import { DisclosureChevron } from "./ui/DisclosureChevron";
 import { SidebarGroup, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "./ui/sidebar";
@@ -21,24 +21,11 @@ import { StatusDot } from "./ui/status-chip";
 
 const VISIBLE_CHATS = 8;
 
-const STATUS: Record<OffloadChatSummary["status"], { label: string; dot: string } | null> = {
-  idle: null,
-  running: { label: "Working", dot: "bg-sky-500" },
-  approval: { label: "Needs approval", dot: "bg-amber-500" },
-  input: { label: "Needs an answer", dot: "bg-amber-500" },
-  error: { label: "Failed", dot: "bg-red-500" },
-};
-
 export function OffloadSidebarSection() {
   const [collapsed, setCollapsed] = useState<readonly string[]>([]);
   const [expanded, setExpanded] = useState<readonly string[]>([]);
   const [target, setTarget] = useState<OffloadChatTarget | null>(null);
-  const query = useQuery({
-    queryKey: ["offload", "chats"],
-    queryFn: () => readNativeApi()!.offload.chats(),
-    refetchInterval: (current) => (current.state.data?.hosts.length ? 10_000 : false),
-    retry: false,
-  });
+  const query = useQuery(offloadChatsQueryOptions());
   const hosts = query.data?.hosts ?? [];
   if (hosts.length === 0) return null;
   const toggle = (list: readonly string[], id: string) =>
@@ -80,7 +67,7 @@ export function OffloadSidebarSection() {
                     <div className="px-2 py-1 text-ui-sm text-muted-foreground">No chats yet</div>
                   ) : null}
                   {chats.map((chat) => {
-                    const status = STATUS[chat.status];
+                    const status = OFFLOAD_STATUS[chat.status];
                     return (
                       <SidebarMenuItem key={chat.threadId}>
                         <SidebarMenuButton

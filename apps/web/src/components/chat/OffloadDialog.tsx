@@ -10,11 +10,17 @@ import type {
   ProviderKind,
 } from "@synara/contracts";
 import { PROVIDER_DISPLAY_NAMES } from "@synara/contracts";
-import { getDefaultModel } from "@synara/shared/model";
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useState } from "react";
 
-import { openExternalLink } from "~/lib/linkChips";
 import { readNativeApi } from "../../nativeApi";
+import {
+  OFFLOAD_PROVIDERS,
+  offloadModelSelection,
+  type OffloadProvider,
+  offloadTarget,
+} from "./offloadTask";
+import { OffloadChatDialog, type OffloadChatTarget } from "../OffloadChatDialog";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -31,14 +37,13 @@ import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { ComposerPickerSelectPopup } from "./ComposerPickerMenuPopup";
 
-const PROVIDERS = ["claudeAgent", "codex"] as const;
-type OffloadProvider = (typeof PROVIDERS)[number];
 const CONTEXT_MAX_CHARS = 20_000;
 
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : "Something went wrong. Try again.";
 
 export interface OffloadContext {
+  readonly threadId: string;
   readonly modelSelection: ModelSelection;
   readonly messages: ReadonlyArray<{ readonly role: string; readonly text: string }>;
 }
@@ -70,6 +75,8 @@ export function OffloadDialog(props: {
   const [includeChat, setIncludeChat] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [conversation, setConversation] = useState<OffloadChatTarget | null>(null);
+  const queryClient = useQueryClient();
 
   useEffect(() => {
     if (!open) return;
@@ -91,16 +98,7 @@ export function OffloadDialog(props: {
   }, [open, cwd]);
 
   const host = data?.hosts.find((entry) => entry.id === hostId);
-  const selection = (): ModelSelection =>
-    context.modelSelection.provider === provider
-      ? // Accounts are per machine, so the other machine uses its own default one.
-        ({
-          provider,
-          instanceId: provider,
-          model: context.modelSelection.model,
-          ...(context.modelSelection.options ? { options: context.modelSelection.options } : {}),
-        } as ModelSelection)
-      : ({ provider, instanceId: provider, model: getDefaultModel(provider) } as ModelSelection);
+  const selection = () => offloadModelSelection(context.modelSelection, provider);
 
   const run = async (key: string, action: () => Promise<void>) => {
     setBusy(key);
@@ -122,6 +120,7 @@ export function OffloadDialog(props: {
         hostId: host.id,
         prompt: buildOffloadPrompt(task, includeChat ? context.messages : []),
         modelSelection: selection(),
+        sourceThreadId: context.threadId,
       });
       setTask("");
       props.onOpenChange(false);
@@ -130,10 +129,15 @@ export function OffloadDialog(props: {
         title: `Started on ${job.hostLabel}`,
         description: job.skipped.length
           ? `Left on this computer: ${job.skipped.slice(0, 5).join(", ")}`
-          : "It asks for approval there. Reopen Offload to see it or bring it back.",
-        actionProps: { children: "Open", onClick: () => openExternalLink(job.url) },
+          : "It asks for approval there. Click the machine name in the header to bring it back.",
       });
+      void queryClient.invalidateQueries({ queryKey: ["offload"] });
+      // Go straight to the conversation on that machine.
+      setConversation(offloadTarget(job));
     });
+
+  if (conversation)
+    return <OffloadChatDialog target={conversation} onClose={() => setConversation(null)} />;
 
   const bringBack = (job: OffloadJob) =>
     run(job.id, async () => {
@@ -185,7 +189,7 @@ export function OffloadDialog(props: {
                     <SelectValue>{PROVIDER_DISPLAY_NAMES[provider as ProviderKind]}</SelectValue>
                   </SelectTrigger>
                   <ComposerPickerSelectPopup align="start">
-                    {PROVIDERS.map((entry) => (
+                    {OFFLOAD_PROVIDERS.map((entry) => (
                       <SelectItem key={entry} value={entry}>
                         {PROVIDER_DISPLAY_NAMES[entry]}
                       </SelectItem>
@@ -228,7 +232,11 @@ export function OffloadDialog(props: {
                     {job.hostLabel}: {job.title}
                     {job.branch ? ` (${job.branch})` : ""}
                   </span>
-                  <Button size="xs" variant="ghost" onClick={() => openExternalLink(job.url)}>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => setConversation(offloadTarget(job))}
+                  >
                     Open
                   </Button>
                   <Button

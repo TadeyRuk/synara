@@ -31,6 +31,7 @@ export const THREAD_CONTEXT_MENU_ICONS = {
   markUnread: EYE_OPEN_ICON_NAME,
   // Same glyph as the chat header's Hand off button.
   handoff: renderToStaticMarkup(<HandoffIcon />),
+  split: renderToStaticMarkup(<WorktreeIcon />),
   // Fork shares the branch glyph (see GitForkIcon); its targets match the env-mode glyphs.
   fork: renderToStaticMarkup(<GitBranchIcon />),
   forkLocal: renderToStaticMarkup(<DeviceLaptopIcon />),

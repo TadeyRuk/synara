@@ -72,6 +72,40 @@ export function pendingApprovals(thread: OrchestrationThread) {
     });
 }
 
+const MAX_STEPS = 80;
+const MAX_STEP_DETAIL_CHARS = 600;
+
+/** What the agent did: finished tools and errors, plus the tool still running. */
+export function chatSteps(thread: Pick<OrchestrationThread, "activities" | "latestTurn">) {
+  const lastTool = thread.activities.findLast((item) => item.kind.startsWith("tool."));
+  return thread.activities
+    .filter(
+      (item) =>
+        item.kind === "tool.completed" ||
+        item.tone === "error" ||
+        (item === lastTool &&
+          item.kind !== "tool.completed" &&
+          thread.latestTurn?.state === "running"),
+    )
+    .slice(-MAX_STEPS)
+    .map((item) => {
+      const raw = record(item.payload).detail;
+      const detail = typeof raw === "string" ? raw.trim() : "";
+      return {
+        id: item.id,
+        createdAt: item.createdAt,
+        summary: item.summary,
+        detail: detail
+          ? detail.length > MAX_STEP_DETAIL_CHARS
+            ? `${detail.slice(0, MAX_STEP_DETAIL_CHARS)}…`
+            : detail
+          : null,
+        running: item.kind.startsWith("tool.") && item.kind !== "tool.completed",
+        error: item.tone === "error",
+      };
+    });
+}
+
 export const canAct = (thread: Pick<OrchestrationThread, "runtimeMode">) =>
   thread.runtimeMode === "approval-required";
 
@@ -92,12 +126,14 @@ export function describeChat(thread: OrchestrationThread, project: string): Offl
       .slice(-MAX_MESSAGES)
       .map((message) => ({
         id: message.id,
+        createdAt: message.createdAt,
         role: message.role as "user" | "assistant",
         text:
           message.text.length > MAX_MESSAGE_CHARS
             ? `${message.text.slice(0, MAX_MESSAGE_CHARS)}\n[cut; open on that machine]`
             : message.text,
       })),
+    steps: chatSteps(thread),
     approvals: approvals.map(({ requestId, summary: text, detail }) => ({
       requestId,
       summary: text,

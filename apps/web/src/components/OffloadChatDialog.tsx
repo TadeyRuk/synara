@@ -1,12 +1,13 @@
 // FILE: OffloadChatDialog.tsx
 // Purpose: Follow, approve, answer and stop a chat running on another of the operator's machines.
 // Remote text is untrusted, so it renders as plain text and never as Markdown.
-import type { OffloadChatAction } from "@synara/contracts";
+import type { OffloadChat, OffloadChatAction } from "@synara/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { openExternalLink } from "~/lib/linkChips";
 import { readNativeApi } from "../nativeApi";
+import { MachineBadge } from "./MachineBadge";
 import { Button } from "./ui/button";
 import {
   Dialog,
@@ -27,6 +28,13 @@ export interface OffloadChatTarget {
   readonly title: string;
 }
 
+/** Messages and steps in the order they happened. */
+export function offloadTimeline(chat: Pick<OffloadChat, "messages" | "steps">) {
+  return [...chat.messages, ...(chat.steps ?? [])].toSorted((a, b) =>
+    (a.createdAt ?? "").localeCompare(b.createdAt ?? ""),
+  );
+}
+
 export function OffloadChatDialog(props: { target: OffloadChatTarget; onClose: () => void }) {
   const { target } = props;
   const queryClient = useQueryClient();
@@ -44,6 +52,26 @@ export function OffloadChatDialog(props: { target: OffloadChatTarget; onClose: (
   // Never act on a view that may be out of date.
   const stale = chatQuery.isError;
   const error = actionError ?? (stale ? chatQuery.error.message : (chat?.error ?? null));
+
+  // Follow new output, but leave the reader alone once they scroll up.
+  const endRef = useRef<HTMLDivElement>(null);
+  const atEnd = useRef(true);
+  const size = chat ? chat.messages.length + (chat.steps?.length ?? 0) : 0;
+  useEffect(() => {
+    const end = endRef.current;
+    if (!end) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        atEnd.current = entry?.isIntersecting ?? true;
+      },
+      { rootMargin: "0px 0px 200px 0px" },
+    );
+    observer.observe(end);
+    return () => observer.disconnect();
+  }, []);
+  useEffect(() => {
+    if (size > 0 && atEnd.current) endRef.current?.scrollIntoView({ block: "end" });
+  }, [size]);
 
   const act = async (action: OffloadChatAction) => {
     setBusy(true);
@@ -67,19 +95,41 @@ export function OffloadChatDialog(props: { target: OffloadChatTarget; onClose: (
       <DialogPopup className="max-w-2xl">
         <DialogHeader>
           <DialogTitle className="truncate">{chat?.title ?? target.title}</DialogTitle>
-          <DialogDescription>
-            {[target.hostLabel, chat?.project].filter(Boolean).join(" · ")}
+          <DialogDescription className="flex items-center gap-2">
+            <MachineBadge
+              label={`Running on ${target.hostLabel}`}
+              dot={stale ? "bg-muted-foreground/40" : "bg-emerald-500"}
+            />
+            <span className="truncate">{chat?.project}</span>
           </DialogDescription>
         </DialogHeader>
         <DialogPanel className="space-y-3">
-          {chat?.messages.map((message) => (
-            <div key={message.id} className="space-y-0.5">
-              <div className="text-ui-xs text-muted-foreground">
-                {message.role === "user" ? "You" : target.hostLabel}
-              </div>
-              <p className="text-ui break-words whitespace-pre-wrap">{message.text}</p>
-            </div>
-          ))}
+          {chat
+            ? offloadTimeline(chat).map((item) =>
+                "role" in item ? (
+                  <div key={item.id} className="space-y-0.5">
+                    <div className="text-ui-xs text-muted-foreground">
+                      {item.role === "user" ? "You" : target.hostLabel}
+                    </div>
+                    <p className="text-ui break-words whitespace-pre-wrap">{item.text}</p>
+                  </div>
+                ) : (
+                  <div
+                    key={item.id}
+                    data-testid="offload-step"
+                    className="border-l border-border pl-3 text-ui-sm text-muted-foreground"
+                  >
+                    <span className={item.error ? "text-destructive" : undefined}>
+                      {item.running ? `${item.summary}…` : item.summary}
+                    </span>
+                    {item.detail ? (
+                      <pre className="break-all whitespace-pre-wrap">{item.detail}</pre>
+                    ) : null}
+                  </div>
+                ),
+              )
+            : null}
+          <div ref={endRef} />
           {chatQuery.isPending ? <p className="text-ui text-muted-foreground">Loading…</p> : null}
           {chat?.status === "running" ? (
             <p className="text-ui-sm text-muted-foreground">Working…</p>

@@ -27,7 +27,6 @@ import {
   LayoutAlignRightIcon,
   LayoutRightIcon,
   PlusIcon,
-  ServerIcon,
   TerminalIcon,
   WorkflowIcon,
   XIcon,
@@ -46,6 +45,7 @@ import { DiffStat } from "../ui/diff-stat";
 import { IconButton } from "../ui/icon-button";
 import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { ComposerPickerMenuPopup } from "./ComposerPickerMenuPopup";
+import { ChatMachineBadges } from "../MachineBadge";
 import { OffloadDialog, type OffloadContext } from "./OffloadDialog";
 import { OpenInPicker } from "./OpenInPicker";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -857,15 +857,15 @@ export function ChatHeader({
           />
         ) : null}
 
+        {editorChatControls ? null : (
+          <ChatMachineBadges
+            threadId={activeThreadId}
+            cwd={offload && isGitRepo ? gitCwd : null}
+            onManage={offload && gitCwd && isGitRepo ? () => setOffloadOpen(true) : null}
+          />
+        )}
         {offload && gitCwd && isGitRepo ? (
           <>
-            <ChatHeaderIconButton
-              label="Offload to another machine"
-              title="Offload to another machine"
-              onClick={() => setOffloadOpen(true)}
-            >
-              <ServerIcon className="size-4" />
-            </ChatHeaderIconButton>
             <OffloadDialog
               open={offloadOpen}
               onOpenChange={setOffloadOpen}

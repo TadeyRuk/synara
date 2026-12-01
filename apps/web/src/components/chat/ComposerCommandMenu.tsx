@@ -20,6 +20,7 @@ import {
   GitBranchIcon,
   type LucideIcon,
   PluginIcon,
+  ServerIcon,
   SkillCubeIcon,
   TerminalIcon,
   WorktreeIcon,
@@ -141,6 +142,7 @@ function commandMenuSecondaryText(item: ComposerCommandItem): string | null {
   }
 
   if (
+    item.type === "machine" ||
     item.type === "plugin" ||
     item.type === "connector" ||
     item.type === "skill" ||
@@ -154,6 +156,13 @@ function commandMenuSecondaryText(item: ComposerCommandItem): string | null {
 }
 
 export type ComposerCommandItem =
+  | {
+      id: string;
+      type: "machine";
+      alias: string;
+      label: string;
+      description: string;
+    }
   | {
       id: string;
       type: "path";
@@ -271,6 +280,7 @@ export function groupCommandItems(
     const agentItems = items.filter((item) => item.type === "agent");
     const otherItems = items.filter(
       (item) =>
+        item.type !== "machine" &&
         item.type !== "connector" &&
         item.type !== "plugin" &&
         item.type !== "thread" &&
@@ -280,6 +290,10 @@ export function groupCommandItems(
     );
 
     const groups: ComposerCommandGroupModel[] = [];
+    const machineItems = items.filter((item) => item.type === "machine");
+    if (machineItems.length > 0) {
+      groups.push({ id: "machines", label: "Machines", items: machineItems });
+    }
     if (connectorItems.length > 0) {
       groups.push({ id: "connectors", label: "Connectors", items: connectorItems });
     }
@@ -502,6 +516,8 @@ function commandMenuItemGlyph(item: ComposerCommandItem, theme: "light" | "dark"
       return commandMenuSlashGlyph(item.command, SkillCubeIcon);
     case "model":
       return <BrainIcon className={cls} />;
+    case "machine":
+      return <ServerIcon className={cls} />;
     case "agent":
       return <BotIcon className={cls} />;
     case "plugin":

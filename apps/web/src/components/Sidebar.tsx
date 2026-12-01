@@ -258,6 +258,13 @@ import {
 } from "../lib/threadEnvironment";
 import { canForkThread, dispatchThreadFork, FORK_THREAD_TARGET_LABELS } from "../lib/threadFork";
 import { contextMenuGroup } from "../lib/contextMenuGroup";
+import {
+  MAX_SPLIT_THREADS,
+  mergeThreadsIntoSplit,
+  runSplitMenuAction,
+  splitMenuItems,
+  type SplitMenuNavigate,
+} from "../lib/splitViewMenu";
 import { registerThreadContextMenu, type ThreadContextMenuOptions } from "../lib/threadContextMenu";
 import { gitBranchesQueryOptions } from "../lib/gitReactQuery";
 import { resolveComposerSlashRootBranch } from "../composerSlashCommands";
@@ -3621,6 +3628,11 @@ export default function Sidebar() {
     [postGroupPickupMessage, t],
   );
 
+  const navigateToSplit = useCallback<SplitMenuNavigate>(
+    (threadId, splitViewId) =>
+      navigate({ to: "/$threadId", params: { threadId }, search: () => ({ splitViewId }) }),
+    [navigate],
+  );
   const handleThreadContextMenu = useCallback(
     async (
       threadId: ThreadId,
@@ -3777,6 +3789,22 @@ export default function Sidebar() {
             ],
           )
         : [];
+      const splitContext = { threadId, routeThreadId, activeSplitView };
+      const splitItems = isSidechatThread(thread)
+        ? []
+        : contextMenuGroup(
+            {
+              id: "split",
+              label: "Split Screen",
+              icon: THREAD_CONTEXT_MENU_ICONS.split,
+              separatorBefore: true,
+            },
+            splitMenuItems(splitContext).map((item) => ({
+              ...item,
+              standaloneLabel: `Split Screen: ${item.label}`,
+              icon: THREAD_CONTEXT_MENU_ICONS.split,
+            })),
+          );
       const clicked = await api.contextMenu.show(
         [
           {
@@ -3840,6 +3868,7 @@ export default function Sidebar() {
                 ),
               ]
             : []),
+          ...splitItems,
           ...handoffItems,
           ...forkItems,
           ...contextMenuGroup(
@@ -3901,6 +3930,14 @@ export default function Sidebar() {
 
       if (clicked !== null && extraItemIds.has(clicked)) {
         await options?.onExtraAction?.(clicked);
+        return;
+      }
+      if (typeof clicked === "string" && clicked.startsWith("split:")) {
+        await runSplitMenuAction(
+          clicked,
+          { ...splitContext, ownerProjectId: thread.projectId },
+          navigateToSplit,
+        );
         return;
       }
       if (clicked === "rename") {
@@ -4093,6 +4130,9 @@ export default function Sidebar() {
       toggleThreadPinned,
       t,
       setSnoozeDialogThreadId,
+      activeSplitView,
+      routeThreadId,
+      navigateToSplit,
     ],
   );
   // The open-thread tabs open this same menu for their thread, with their close rows added.
@@ -4104,9 +4144,27 @@ export default function Sidebar() {
       const ids = [...selectedThreadIds];
       if (ids.length === 0) return;
       const count = ids.length;
+      const selected = ids.flatMap((id) => {
+        const thread = getThreadFromState(useStore.getState(), id);
+        return thread && !isSidechatThread(thread) ? [thread] : [];
+      });
+      const canMerge = count >= 2 && count <= MAX_SPLIT_THREADS && selected.length === count;
 
       const clicked = await api.contextMenu.show(
         [
+          ...(canMerge
+            ? contextMenuGroup(
+                {
+                  id: "split",
+                  label: "Merge into Split Screen",
+                  icon: THREAD_CONTEXT_MENU_ICONS.split,
+                },
+                [
+                  { id: "merge:horizontal", label: "Side by Side" },
+                  { id: "merge:vertical", label: "Top and Bottom" },
+                ],
+              )
+            : []),
           {
             id: "mark-unread",
             label: t("workspace:markUnread2", { value0: count }),
@@ -4126,6 +4184,17 @@ export default function Sidebar() {
         ],
         position,
       );
+
+      if (clicked === "merge:horizontal" || clicked === "merge:vertical") {
+        clearSelection();
+        await mergeThreadsIntoSplit(
+          ids,
+          selected[0]!.projectId,
+          clicked === "merge:horizontal" ? "horizontal" : "vertical",
+          navigateToSplit,
+        );
+        return;
+      }
 
       if (clicked === "mark-unread") {
         for (const id of ids) {
@@ -4196,6 +4265,7 @@ export default function Sidebar() {
       removeFromSelection(ids);
     },
     [
+      navigateToSplit,
       appSettings.confirmThreadArchive,
       appSettings.confirmThreadDelete,
       archiveThread,

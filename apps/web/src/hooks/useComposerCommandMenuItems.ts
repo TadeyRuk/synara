@@ -35,6 +35,7 @@ import { mcpConnectorMentionPath } from "@synara/shared/mcpConnectors";
 import { threadMentionPathForThreadId } from "@synara/shared/threadMentions";
 import { isGroupContainerKind } from "@synara/shared/projectContainers";
 
+import { machineAlias, type OffloadMachine } from "../components/chat/offloadMention";
 import type { ComposerCommandItem } from "../components/chat/ComposerCommandMenu";
 import type { ProviderModelOption } from "../providerModelOptions";
 import { getClaudeArtifactCommandNotice } from "../lib/claudeArtifactCommands";
@@ -324,6 +325,8 @@ export function useComposerCommandMenuItems(input: {
   };
   /** Connected connectors this provider's sessions receive. */
   connectors?: readonly McpConnector[];
+  /** Other machines that can take this chat's task. */
+  machines?: readonly OffloadMachine[] | undefined;
 }): ComposerCommandItem[] {
   const { t } = useTranslation();
 
@@ -346,6 +349,7 @@ export function useComposerCommandMenuItems(input: {
     dynamicAgents,
     threadMentionSources,
     connectors,
+    machines,
   } = input;
 
   if (!composerTrigger) return [];
@@ -441,7 +445,18 @@ export function useComposerCommandMenuItems(input: {
       : [];
     // Keep mention suggestions ordered by primary intent: connectors, plugins,
     // and chats first, then local context, then subagent delegation targets.
+    const machineItems = rankProviderDiscoveryItems(machines ?? [], query, ({ id, label }) => [
+      { value: id },
+      { value: label },
+    ]).map((machine) => ({
+      id: `machine:${machine.id}`,
+      type: "machine" as const,
+      alias: machineAlias(machine),
+      label: `@${machineAlias(machine)}`,
+      description: `Run this task on ${machine.label}`,
+    }));
     return [
+      ...machineItems,
       ...connectorItems,
       ...pluginItems,
       ...threadItems,

@@ -209,6 +209,10 @@ export function useChatComposerCommands({
       }
       const { snapshot, trigger } = resolveActiveComposerTrigger();
       if (!trigger) return;
+      if (item.type === "machine") {
+        applyComposerTriggerReplacement({ snapshot, trigger, base: `@${item.alias} ` });
+        return;
+      }
       if (item.type === "path") {
         applyComposerTriggerReplacement({
           snapshot,

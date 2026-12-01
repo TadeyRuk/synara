@@ -171,6 +171,7 @@ export function makeOffloadClient(baseDir: string) {
             skipped,
             branch: null,
             root,
+            ...(input.sourceThreadId ? { sourceThreadId: input.sourceThreadId } : {}),
           };
           await updateJobs((current) => [...current, job]);
           return publicJob(job);

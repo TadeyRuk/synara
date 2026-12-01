@@ -22,6 +22,8 @@ export const OffloadJob = Schema.Struct({
   /** Files deliberately left on this computer because they look like credentials. */
   skipped: Schema.Array(Schema.String),
   branch: Schema.NullOr(TrimmedNonEmptyString),
+  /** The local chat this was sent from. */
+  sourceThreadId: Schema.optional(Schema.String),
 });
 export type OffloadJob = typeof OffloadJob.Type;
 
@@ -37,6 +39,7 @@ export const OffloadStartInput = Schema.Struct({
   hostId: TrimmedNonEmptyString,
   prompt: TrimmedNonEmptyString.check(Schema.isMaxLength(60_000)),
   modelSelection: ModelSelection,
+  sourceThreadId: Schema.optional(Schema.String),
 });
 export type OffloadStartInput = typeof OffloadStartInput.Type;
 
@@ -101,7 +104,21 @@ export const OffloadChat = Schema.Struct({
       id: Schema.String,
       role: Schema.Literals(["user", "assistant"]),
       text: Schema.String,
+      createdAt: Schema.optional(Schema.String),
     }),
+  ),
+  /** Commands, edits and failures between the messages. Optional for older servers. */
+  steps: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        createdAt: Schema.String,
+        summary: Schema.String,
+        detail: Schema.NullOr(Schema.String),
+        running: Schema.Boolean,
+        error: Schema.Boolean,
+      }),
+    ),
   ),
   approvals: Schema.Array(
     Schema.Struct({

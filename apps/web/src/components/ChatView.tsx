@@ -1,3 +1,6 @@
+import { offloadChatsQueryOptions } from "./offloadChats";
+import { mayMentionMachine } from "./chat/offloadMention";
+import { useOffloadMention } from "./chat/useOffloadMention";
 import { openCanvasPane } from "./canvas/canvasPane";
 import { CanvasSelectionCard, useCanvasSelectionCard } from "./canvas/CanvasSelectionChip";
 import { type LegendListRef } from "@legendapp/list/react";
@@ -2639,6 +2642,8 @@ export default function ChatView({
         : [],
     [connectorsMentionable, connectorsQuery.data],
   );
+  const offloadHosts = useQuery(offloadChatsQueryOptions()).data?.hosts;
+  const offloadMachines = isEditorRail || isContainerLandingProject ? undefined : offloadHosts;
   const normalComposerMenuItems = useComposerCommandMenuItems({
     composerTrigger: effectiveComposerTrigger,
     provider: selectedProvider,
@@ -2665,6 +2670,7 @@ export default function ChatView({
       currentThreadId: threadId,
     },
     connectors: mentionableConnectors,
+    machines: offloadMachines,
   });
   const composerMenuItems = useMemo(() => {
     if (composerCommandPicker === "fork-target") {
@@ -5026,11 +5032,37 @@ export default function ChatView({
   const onResumeFromComposer = useCallback(() => {
     void onResumeTurn();
   }, [onResumeTurn]);
+  const clearOffloadedPrompt = useCallback(
+    () => clearComposerInput(threadId),
+    [clearComposerInput, threadId],
+  );
+  const { sendToMachine, offloadConversation } = useOffloadMention({
+    threadId,
+    cwd: isGitRepo && !isContainerLandingProject ? gitCwd : null,
+    modelSelection: selectedModelSelection,
+    hasAttachments:
+      composerImages.length > 0 ||
+      composerFiles.length > 0 ||
+      composerAssistantSelections.length > 0 ||
+      composerBrowserAnnotations.length > 0 ||
+      composerFileComments.length > 0 ||
+      composerTerminalContexts.length > 0 ||
+      composerPastedTexts.length > 0 ||
+      composerPullRequestContexts.length > 0,
+    promptRef,
+    clearPrompt: clearOffloadedPrompt,
+  });
   const onSend = useCallback(
     async (...args: Parameters<typeof submitComposerTurn>) => {
       if (isNativeSubagentMessagingUnavailable) {
         args[0]?.preventDefault();
         return false;
+      }
+      const typed = composerEditorRef.current?.readSnapshot().value ?? promptRef.current;
+      if (args[2] === undefined && !activePendingProgress && !isEditorRail) {
+        if (mayMentionMachine(typed)) args[0]?.preventDefault();
+        const sent = await sendToMachine(typed);
+        if (sent !== null) return sent;
       }
       if (showComposerResume && args[2] === undefined) {
         args[0]?.preventDefault();
@@ -5046,7 +5078,12 @@ export default function ChatView({
       return accepted;
     },
     [
+      activePendingProgress,
       claudeSwitchKey,
+      composerEditorRef,
+      isEditorRail,
+      promptRef,
+      sendToMachine,
       isNativeSubagentMessagingUnavailable,
       onResumeTurn,
       showComposerResume,
@@ -6973,6 +7010,7 @@ export default function ChatView({
           !isEditorRail && desktopTopBarWindowControlsGutterClassName,
         )}
       >
+        {offloadConversation}
         <ChatHeader
           onOpenDesignCanvas={
             designCanvasAccess === "locked"
@@ -7006,7 +7044,11 @@ export default function ChatView({
           offload={
             isEditorRail || isContainerLandingProject
               ? null
-              : { modelSelection: activeThread.modelSelection, messages: activeThread.messages }
+              : {
+                  threadId: activeThread.id,
+                  modelSelection: activeThread.modelSelection,
+                  messages: activeThread.messages,
+                }
           }
           activeThreadTitle={activeThreadDisplayTitle}
           activeThreadEntryPoint={terminalState.entryPoint}

@@ -62,6 +62,8 @@ export interface SplitView {
   ownerProjectId: ProjectId;
   root: Pane;
   focusedPaneId: PaneId;
+  /** Panes folded into the bar under the split; their chats stay mounted. */
+  collapsedPaneIds?: PaneId[];
   createdAt: string;
   updatedAt: string;
 }
@@ -69,6 +71,7 @@ export interface SplitView {
 interface CreateFromThreadInput {
   sourceThreadId: ThreadId;
   ownerProjectId: ProjectId;
+  direction?: SplitDirection;
 }
 
 interface CreateFromDropInput {
@@ -102,6 +105,8 @@ interface SplitViewStore {
   replacePaneThread: (splitViewId: SplitViewId, paneId: PaneId, threadId: ThreadId | null) => void;
   dropThreadOnPane: (input: DropThreadOnPaneInput) => boolean;
   removePaneFromSplitView: (input: RemovePaneFromSplitViewInput) => boolean;
+  addEmptyPane: (splitViewId: SplitViewId, targetPaneId: PaneId, direction: SplitDirection) => void;
+  setCollapsedPanes: (splitViewId: SplitViewId, paneIds: PaneId[]) => void;
   setFocusedPane: (splitViewId: SplitViewId, paneId: PaneId) => void;
   setRatioForNode: (splitViewId: SplitViewId, splitNodeId: PaneId, ratio: number) => void;
   setPanePanelState: (
@@ -168,7 +173,7 @@ function buildSplitViewFromThread(input: CreateFromThreadInput): SplitView {
   const sourceLeaf = createLeafPane(input.sourceThreadId);
   const emptyLeaf = createLeafPane(null);
   const root = createSplitNode({
-    direction: "horizontal",
+    direction: input.direction ?? "horizontal",
     first: sourceLeaf,
     second: emptyLeaf,
   });
@@ -592,13 +597,50 @@ export const useSplitViewStore = create<SplitViewStore>()(
       setFocusedPane: (splitViewId, paneId) =>
         set((state) =>
           updateSplitView(state, splitViewId, (splitView) => {
-            if (splitView.focusedPaneId === paneId) return splitView;
+            const collapsed = splitView.collapsedPaneIds ?? [];
+            if (splitView.focusedPaneId === paneId && !collapsed.includes(paneId)) return splitView;
             if (!findLeafPaneById(splitView.root, paneId)) return splitView;
             return {
               ...splitView,
               focusedPaneId: paneId,
+              ...(collapsed.includes(paneId)
+                ? { collapsedPaneIds: collapsed.filter((id) => id !== paneId) }
+                : {}),
               updatedAt: resolveUpdatedAt(),
             };
+          }),
+        ),
+      addEmptyPane: (splitViewId, targetPaneId, direction) =>
+        set((state) =>
+          updateSplitView(state, splitViewId, (splitView) => {
+            const target = findLeafPaneById(splitView.root, targetPaneId);
+            if (!target || !canSubdividePane(splitView.root, targetPaneId, direction)) {
+              return splitView;
+            }
+            const emptyLeaf = createLeafPane(null);
+            return {
+              ...splitView,
+              root: replacePaneInTree(
+                splitView.root,
+                targetPaneId,
+                createSplitNode({ direction, first: target, second: emptyLeaf }),
+              ),
+              collapsedPaneIds: (splitView.collapsedPaneIds ?? []).filter(
+                (id) => id !== targetPaneId,
+              ),
+              focusedPaneId: emptyLeaf.id,
+              updatedAt: resolveUpdatedAt(),
+            };
+          }),
+        ),
+      setCollapsedPanes: (splitViewId, paneIds) =>
+        set((state) =>
+          updateSplitView(state, splitViewId, (splitView) => {
+            const leaves = collectLeaves(splitView.root);
+            const collapsedPaneIds = paneIds.filter((id) => leaves.some((leaf) => leaf.id === id));
+            // One pane always stays open.
+            if (collapsedPaneIds.length >= leaves.length) return splitView;
+            return { ...splitView, collapsedPaneIds, updatedAt: resolveUpdatedAt() };
           }),
         ),
       setRatioForNode: (splitViewId, splitNodeId, ratio) =>

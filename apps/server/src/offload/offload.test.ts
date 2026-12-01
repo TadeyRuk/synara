@@ -6,7 +6,7 @@ import path from "node:path";
 import type { OffloadReceiveMeta } from "@synara/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { describeChat, pendingApprovals, refuseAction } from "./offloadChats.ts";
+import { chatSteps, describeChat, pendingApprovals, refuseAction } from "./offloadChats.ts";
 import { decodeFrame, offloadAuthorized } from "./httpRoute.ts";
 import { assertTailnetUrl, encodeFrame } from "./offloadClient.ts";
 import {
@@ -282,5 +282,31 @@ describe("remote chat actions", () => {
       expect(refuseAction(chat({}, payload), approve)).toContain("full request");
       expect(refuseAction(chat({}, payload), decline)).toBeNull();
     }
+  });
+
+  it("lists finished steps, errors, and only the tool still running", () => {
+    const tool = (id: string, kind: string, tone = "tool", detail = "ls") => ({
+      id,
+      kind,
+      tone,
+      summary: id,
+      createdAt: id,
+      payload: { detail },
+    });
+    const activities = [
+      tool("a", "tool.started"),
+      tool("b", "tool.completed"),
+      tool("c", "context-window.updated", "info"),
+      tool("d", "runtime.error", "error"),
+      tool("e", "tool.started", "tool", "x".repeat(5_000)),
+    ];
+    const steps = (state: string) =>
+      chatSteps({ activities, latestTurn: { state } } as unknown as Parameters<
+        typeof chatSteps
+      >[0]);
+    expect(steps("running").map((step) => step.id)).toEqual(["b", "d", "e"]);
+    expect(steps("running")[2]).toMatchObject({ running: true });
+    expect(steps("running")[2]!.detail!.length).toBeLessThan(700);
+    expect(steps("completed").map((step) => step.id)).toEqual(["b", "d"]);
   });
 });
