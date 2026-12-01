@@ -246,7 +246,10 @@ import type {
   GitHubProjectProvisionResult,
 } from "./githubProjectProvisioning";
 import type {
+  OffloadActInput,
   OffloadBringBackResult,
+  OffloadChat,
+  OffloadChatsResult,
   OffloadJob,
   OffloadListResult,
   OffloadStartInput,
@@ -1401,6 +1404,9 @@ export interface NativeApi {
     list: (input: { cwd: string }) => Promise<OffloadListResult>;
     start: (input: OffloadStartInput) => Promise<OffloadJob>;
     bringBack: (input: { cwd: string; id: string }) => Promise<OffloadBringBackResult>;
+    chats: () => Promise<OffloadChatsResult>;
+    chat: (input: { hostId: string; threadId: string }) => Promise<OffloadChat>;
+    act: (input: OffloadActInput) => Promise<{ ok: true }>;
   };
   git: {
     // Existing branch/worktree API

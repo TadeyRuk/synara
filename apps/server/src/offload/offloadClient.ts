@@ -5,7 +5,16 @@ import { mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import type { OffloadJob, OffloadReceiveMeta, OffloadStartInput } from "@synara/contracts";
+import {
+  OffloadChat,
+  OffloadChatsResponse,
+  type OffloadActInput,
+  type OffloadChatsResult,
+  type OffloadJob,
+  type OffloadReceiveMeta,
+  type OffloadStartInput,
+} from "@synara/contracts";
+import { Schema } from "effect";
 
 import {
   createSnapshot,
@@ -22,6 +31,9 @@ interface HostConfig {
   readonly url: string;
   readonly secret: string;
 }
+const decodeChats = Schema.decodeUnknownSync(OffloadChatsResponse);
+const decodeChat = Schema.decodeUnknownSync(OffloadChat);
+
 type StoredJob = OffloadJob & { readonly root: string };
 
 async function readJson<T>(file: string, fallback: T): Promise<T> {
@@ -167,6 +179,43 @@ export function makeOffloadClient(baseDir: string) {
           throw error;
         }
       }),
+    chats: async (): Promise<OffloadChatsResult> => ({
+      hosts: await Promise.all(
+        (await hosts()).map(async (host) => {
+          const { id, label, url } = host;
+          try {
+            const response = await request(host, "/api/offload/chats", { method: "GET" }, 6_000);
+            const { chats } = decodeChats(await response.json());
+            return { id, label, url, error: null, chats };
+          } catch (error) {
+            const message = error instanceof OffloadError ? error.message : "Unexpected response.";
+            return { id, label, url, error: message, chats: [] };
+          }
+        }),
+      ),
+    }),
+    chat: async (hostId: string, threadId: string): Promise<OffloadChat> => {
+      const response = await request(
+        await findHost(hostId),
+        `/api/offload/chat/${encodeURIComponent(threadId)}`,
+        { method: "GET" },
+        15_000,
+      );
+      return decodeChat(await response.json());
+    },
+    act: async (input: OffloadActInput) => {
+      await request(
+        await findHost(input.hostId),
+        `/api/offload/chat/${encodeURIComponent(input.threadId)}`,
+        {
+          method: "POST",
+          body: JSON.stringify(input.action),
+          headers: { "content-type": "application/json" },
+        },
+        20_000,
+      );
+      return { ok: true as const };
+    },
     bringBack: (cwd: string, id: string) =>
       withTemp(async (bundle) => {
         const root = await repoRoot(cwd);

@@ -260,6 +260,11 @@ import {
   GitHubProjectProvisionProgressEvent,
 } from "./githubProjectProvisioning";
 import {
+  OffloadActInput,
+  OffloadActResult,
+  OffloadChat,
+  OffloadChatInput,
+  OffloadChatsResult,
   OffloadBringBackInput,
   OffloadBringBackResult,
   OffloadJob,
@@ -1221,6 +1226,24 @@ export const WsOffloadStartRpc = Rpc.make(WS_METHODS.offloadStart, {
 export const WsOffloadBringBackRpc = Rpc.make(WS_METHODS.offloadBringBack, {
   payload: OffloadBringBackInput,
   success: OffloadBringBackResult,
+  error: WsRpcError,
+});
+
+export const WsOffloadChatsRpc = Rpc.make(WS_METHODS.offloadChats, {
+  payload: Schema.Struct({}),
+  success: OffloadChatsResult,
+  error: WsRpcError,
+});
+
+export const WsOffloadChatRpc = Rpc.make(WS_METHODS.offloadChat, {
+  payload: OffloadChatInput,
+  success: OffloadChat,
+  error: WsRpcError,
+});
+
+export const WsOffloadActRpc = Rpc.make(WS_METHODS.offloadAct, {
+  payload: OffloadActInput,
+  success: OffloadActResult,
   error: WsRpcError,
 });
 
@@ -2579,6 +2602,9 @@ export type WsFeatureRpc =
   | typeof WsOffloadListRpc
   | typeof WsOffloadStartRpc
   | typeof WsOffloadBringBackRpc
+  | typeof WsOffloadChatsRpc
+  | typeof WsOffloadChatRpc
+  | typeof WsOffloadActRpc
   | typeof WsGitStatusRpc
   | typeof WsGitReadWorkingTreeDiffRpc
   | typeof WsGitBlameLineRpc
@@ -2812,6 +2838,9 @@ const wsApplicationRpcGroup = RpcGroup.make(
   WsOffloadListRpc,
   WsOffloadStartRpc,
   WsOffloadBringBackRpc,
+  WsOffloadChatsRpc,
+  WsOffloadChatRpc,
+  WsOffloadActRpc,
   WsGitStatusRpc,
   WsGitReadWorkingTreeDiffRpc,
   WsGitBlameLineRpc,

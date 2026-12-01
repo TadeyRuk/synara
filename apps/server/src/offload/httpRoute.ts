@@ -1,17 +1,25 @@
 // FILE: httpRoute.ts
 // Purpose: Receives offloaded work. Absent unless SYNARA_OFFLOAD_SECRET is set on this machine.
-// Safety: the secret is valid on these two routes only; work lands in new folders under
+// Safety: the secret is valid on the offload routes only; work lands in new folders under
 // ~/SynaraOffload and always starts in approval mode, whatever the request says.
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readFile, readdir, rm, statfs, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { CommandId, MessageId, OffloadReceiveMeta, ProjectId, ThreadId } from "@synara/contracts";
+import {
+  CommandId,
+  MessageId,
+  OffloadChatAction,
+  OffloadReceiveMeta,
+  ProjectId,
+  ThreadId,
+} from "@synara/contracts";
 import { Effect, FileSystem, Layer, Option, Schema, Semaphore } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
 
 import { extractBearerToken } from "../agentGateway/bearerToken.ts";
+import { describeChat, pendingApprovals, refuseAction, summarizeChat } from "./offloadChats.ts";
 import { ServerConfig } from "../config.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
@@ -26,6 +34,7 @@ const MIN_FREE_BYTES = 3 * 1024 ** 3;
 const MAX_META_BYTES = 512 * 1024;
 const MAX_BODY_BYTES = OFFLOAD_MAX_BUNDLE_BYTES + MAX_META_BYTES + 4;
 const slots = Effect.runSync(Semaphore.make(1));
+const actionSlots = Effect.runSync(Semaphore.make(1));
 const decodeMeta = Schema.decodeUnknownSync(OffloadReceiveMeta);
 
 const json = (body: unknown, status = 200) => HttpServerResponse.jsonUnsafe(body, { status });
@@ -233,4 +242,126 @@ const resultRoute = HttpRouter.add(
   }).pipe(Effect.catch(failure)),
 );
 
-export const offloadRouteLayer = Layer.mergeAll(receiveRoute, resultRoute);
+/** Shared guard for the chat routes: configured, authorized, and a well-formed thread id. */
+const authorizedChatRequest = Effect.gen(function* () {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const secret = process.env.SYNARA_OFFLOAD_SECRET;
+  if (!secret) return { refused: json({ error: "Not Found" }, 404) } as const;
+  if (!offloadAuthorized(secret, request.headers.authorization))
+    return { refused: json({ error: "Unauthorized" }, 401) } as const;
+  const id = new URL(request.url, "http://localhost").pathname.split("/").pop() ?? "";
+  return { request, id, refused: null } as const;
+});
+
+const chatsRoute = HttpRouter.add(
+  "GET",
+  "/api/offload/chats",
+  Effect.gen(function* () {
+    const access = yield* authorizedChatRequest;
+    if (access.refused) return access.refused;
+    const query = yield* ProjectionSnapshotQuery;
+    const snapshot = yield* query.getShellSnapshot();
+    const projects = new Map(snapshot.projects.map((project) => [project.id, project.title]));
+    const chats = snapshot.threads
+      .filter((thread) => !thread.archivedAt && !thread.parentThreadId)
+      .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .slice(0, 50)
+      .map((thread) => summarizeChat(thread, projects.get(thread.projectId) ?? ""));
+    return json({ chats });
+  }).pipe(Effect.catch(failure)),
+);
+
+const loadThread = (id: string) =>
+  Effect.gen(function* () {
+    if (!/^[A-Za-z0-9:_-]{1,128}$/.test(id)) return null;
+    const query = yield* ProjectionSnapshotQuery;
+    const thread = yield* query.getThreadDetailById(ThreadId.makeUnsafe(id));
+    if (Option.isNone(thread)) return null;
+    const project = yield* query.getProjectShellById(thread.value.projectId);
+    return { thread: thread.value, project: Option.isSome(project) ? project.value.title : "" };
+  });
+
+const chatRoute = HttpRouter.add(
+  "GET",
+  "/api/offload/chat/:id",
+  Effect.gen(function* () {
+    const access = yield* authorizedChatRequest;
+    if (access.refused) return access.refused;
+    const loaded = yield* loadThread(access.id);
+    if (!loaded) return json({ error: "That chat no longer exists." }, 404);
+    return json(describeChat(loaded.thread, loaded.project));
+  }).pipe(Effect.catch(failure)),
+);
+
+const decodeAction = Schema.decodeUnknownSync(OffloadChatAction);
+
+const actRoute = HttpRouter.add(
+  "POST",
+  "/api/offload/chat/:id",
+  Effect.gen(function* () {
+    const access = yield* authorizedChatRequest;
+    if (access.refused) return access.refused;
+    const body = yield* access.request.json.pipe(
+      Effect.provideService(HttpServerRequest.MaxBodySize, FileSystem.Size(MAX_META_BYTES)),
+    );
+    const action = yield* Effect.try({
+      try: () => decodeAction(body),
+      catch: () => new OffloadError("The offload request is malformed."),
+    });
+    const engine = yield* OrchestrationEngineService;
+    return yield* actionSlots.withPermit(
+      Effect.gen(function* () {
+        const loaded = yield* loadThread(access.id);
+        if (!loaded) return json({ error: "That chat no longer exists." }, 404);
+        const { thread } = loaded;
+        const refusal = refuseAction(thread, action);
+        if (refusal) return json({ error: refusal }, 409);
+        const base = {
+          commandId: CommandId.makeUnsafe(`offload:act:${randomUUID()}`),
+          threadId: thread.id,
+          createdAt: new Date().toISOString(),
+        };
+        if (action.kind === "stop") {
+          yield* engine.dispatch({ type: "thread.turn.interrupt", ...base });
+        } else if (action.kind === "reply") {
+          yield* engine.dispatch({
+            type: "thread.turn.start",
+            ...base,
+            message: {
+              messageId: MessageId.makeUnsafe(randomUUID()),
+              role: "user",
+              text: action.text,
+              attachments: [],
+            },
+            modelSelection: thread.modelSelection,
+            dispatchMode: "queue",
+            runtimeMode: "approval-required",
+            interactionMode: thread.interactionMode,
+          });
+        } else {
+          const request = pendingApprovals(thread).find(
+            (entry) => entry.requestId === action.requestId,
+          )!;
+          yield* engine.dispatch({
+            type: "thread.approval.respond",
+            ...base,
+            requestId: request.requestId,
+            ...(request.lifecycleGeneration
+              ? { lifecycleGeneration: request.lifecycleGeneration }
+              : {}),
+            decision: action.decision,
+          });
+        }
+        return json({ ok: true });
+      }),
+    );
+  }).pipe(Effect.catch(failure)),
+);
+
+export const offloadRouteLayer = Layer.mergeAll(
+  receiveRoute,
+  resultRoute,
+  chatsRoute,
+  chatRoute,
+  actRoute,
+);

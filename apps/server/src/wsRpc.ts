@@ -2412,6 +2412,23 @@ const makeWsRpcHandlersLayer = () =>
             requireOwnerRole.pipe(Effect.andThen(offloadCall(() => offloadClient.list(input.cwd)))),
             "Failed to list offloads",
           ),
+        [WS_METHODS.offloadChats]: () =>
+          rpcEffect(
+            requireOwnerRole.pipe(Effect.andThen(offloadCall(() => offloadClient.chats()))),
+            "Failed to list chats on other machines",
+          ),
+        [WS_METHODS.offloadChat]: (input) =>
+          rpcEffect(
+            requireOwnerRole.pipe(
+              Effect.andThen(offloadCall(() => offloadClient.chat(input.hostId, input.threadId))),
+            ),
+            "Failed to load the chat",
+          ),
+        [WS_METHODS.offloadAct]: (input) =>
+          rpcEffect(
+            requireOwnerRole.pipe(Effect.andThen(offloadCall(() => offloadClient.act(input)))),
+            "Failed to update the chat",
+          ),
         [WS_METHODS.offloadStart]: (input) =>
           rpcEffect(
             requireOwnerRole.pipe(Effect.andThen(offloadCall(() => offloadClient.start(input)))),

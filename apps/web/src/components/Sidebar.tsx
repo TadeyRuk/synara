@@ -334,6 +334,7 @@ import { SIDEBAR_PANEL_TITLE_CLASS_NAME, SidebarPanelTitle } from "./SidebarPane
 import { SidebarMetaChipStack } from "./SidebarMetaChip";
 import { SidebarRowHoverActions } from "./SidebarRowHoverActions";
 import { SidebarSectionToolbar } from "./SidebarSectionToolbar";
+import { OffloadSidebarSection } from "./OffloadSidebarSection";
 import { SidebarGlyph, sidebarGlyphClass } from "./sidebarGlyphs";
 import { SidebarStatusTrailingGlyph } from "./SidebarStatusTrailingGlyph";
 import { ThreadArchiveActionButton } from "./ThreadArchiveActionButton";
@@ -8770,6 +8771,9 @@ export default function Sidebar() {
                   </div>
                 </div>
               </SidebarGroup>
+            ) : null}
+            {!isOnSettings && !isOnGroups && !showRailSpacesPanel && !showRailAutomationsPanel ? (
+              <OffloadSidebarSection />
             ) : null}
           </SidebarContent>
 

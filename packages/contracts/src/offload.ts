@@ -57,3 +57,80 @@ export const OffloadReceiveMeta = Schema.Struct({
   runtimeMode: RuntimeMode,
 });
 export type OffloadReceiveMeta = typeof OffloadReceiveMeta.Type;
+
+const RemoteThreadId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9:_-]{1,128}$/));
+
+export const OffloadChatSummary = Schema.Struct({
+  threadId: RemoteThreadId,
+  title: Schema.String,
+  project: Schema.String,
+  provider: Schema.String,
+  status: Schema.Literals(["idle", "running", "approval", "input", "error"]),
+  updatedAt: Schema.String,
+});
+export type OffloadChatSummary = typeof OffloadChatSummary.Type;
+export const OffloadChatsResponse = Schema.Struct({ chats: Schema.Array(OffloadChatSummary) });
+
+export const OffloadChatsResult = Schema.Struct({
+  hosts: Schema.Array(
+    Schema.Struct({
+      id: TrimmedNonEmptyString,
+      label: TrimmedNonEmptyString,
+      /** Null while the machine answers; otherwise why its chats are missing. */
+      error: Schema.NullOr(Schema.String),
+      url: Schema.String,
+      chats: Schema.Array(OffloadChatSummary),
+    }),
+  ),
+});
+export type OffloadChatsResult = typeof OffloadChatsResult.Type;
+
+export const OffloadChatInput = Schema.Struct({
+  hostId: TrimmedNonEmptyString,
+  threadId: RemoteThreadId,
+});
+
+export const OffloadChat = Schema.Struct({
+  ...OffloadChatSummary.fields,
+  runtimeMode: RuntimeMode,
+  /** Replies and approvals are limited to chats that ask before acting. */
+  canAct: Schema.Boolean,
+  error: Schema.NullOr(Schema.String),
+  messages: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      role: Schema.Literals(["user", "assistant"]),
+      text: Schema.String,
+    }),
+  ),
+  approvals: Schema.Array(
+    Schema.Struct({
+      requestId: Schema.String,
+      summary: Schema.String,
+      /** Null when the complete request is unavailable, which also disables approving it. */
+      detail: Schema.NullOr(Schema.String),
+    }),
+  ),
+});
+export type OffloadChat = typeof OffloadChat.Type;
+
+export const OffloadChatAction = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("reply"),
+    text: TrimmedNonEmptyString.check(Schema.isMaxLength(60_000)),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("approval"),
+    requestId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+    decision: Schema.Literals(["accept", "decline"]),
+  }),
+  Schema.Struct({ kind: Schema.Literal("stop") }),
+]);
+export type OffloadChatAction = typeof OffloadChatAction.Type;
+
+export const OffloadActInput = Schema.Struct({
+  ...OffloadChatInput.fields,
+  action: OffloadChatAction,
+});
+export type OffloadActInput = typeof OffloadActInput.Type;
+export const OffloadActResult = Schema.Struct({ ok: Schema.Literal(true) });

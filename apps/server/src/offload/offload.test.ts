@@ -6,6 +6,7 @@ import path from "node:path";
 import type { OffloadReceiveMeta } from "@synara/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { describeChat, pendingApprovals, refuseAction } from "./offloadChats.ts";
 import { decodeFrame, offloadAuthorized } from "./httpRoute.ts";
 import { assertTailnetUrl, encodeFrame } from "./offloadClient.ts";
 import {
@@ -207,5 +208,79 @@ describe("offload guards", () => {
       expect(() => decodeFrame(encodeFrame({ ...meta, ...change }, bundle))).toThrow("malformed");
     for (const body of [new Uint8Array(0), new Uint8Array([255, 255, 255, 255, 1])])
       expect(() => decodeFrame(body)).toThrow("malformed");
+  });
+});
+
+describe("remote chat actions", () => {
+  const chat = (over: object = {}, payload: object = {}) =>
+    ({
+      id: "t1",
+      title: "T",
+      projectId: "p1",
+      modelSelection: { provider: "codex", instanceId: "codex", model: "m" },
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      latestTurn: null,
+      session: null,
+      updatedAt: "2026-12-01T00:00:00.000Z",
+      messages: [],
+      pendingInteractions: [
+        {
+          interactionKind: "approval",
+          requestId: "r1",
+          status: "pending",
+          lifecycleGeneration: "g2",
+        },
+        {
+          interactionKind: "approval",
+          requestId: "r0",
+          status: "resolved",
+          lifecycleGeneration: "g1",
+        },
+      ],
+      activities: [
+        {
+          kind: "approval.requested",
+          summary: "Old",
+          payload: { requestId: "r1", lifecycleGeneration: "g1", detail: "harmless" },
+        },
+        {
+          kind: "approval.requested",
+          summary: "Command approval requested",
+          payload: { requestId: "r1", lifecycleGeneration: "g2", detail: "cat a.txt", ...payload },
+        },
+      ],
+      ...over,
+    }) as unknown as Parameters<typeof refuseAction>[0];
+  const approve = { kind: "approval", requestId: "r1", decision: "accept" } as const;
+  const decline = { ...approve, decision: "decline" } as const;
+  const reply = { kind: "reply", text: "go on" } as const;
+
+  it("shows and approves only the request that is waiting now", () => {
+    expect(pendingApprovals(chat()).map((entry) => entry.detail)).toEqual(["cat a.txt"]);
+    expect(describeChat(chat(), "P").status).toBe("approval");
+    expect(refuseAction(chat(), approve)).toBeNull();
+    expect(refuseAction(chat(), { ...approve, requestId: "r0" })).toContain("no longer waiting");
+    expect(refuseAction(chat(), { ...approve, requestId: "zz" })).toContain("no longer waiting");
+  });
+  it("cannot drive a chat that does not ask for approval, but can stop it", () => {
+    for (const runtimeMode of ["full-access", "auto"]) {
+      const open = chat({ runtimeMode });
+      for (const action of [reply, approve, decline])
+        expect(refuseAction(open, action)).toContain("does not ask for approval");
+      expect(refuseAction(open, { kind: "stop" })).toBeNull();
+      expect(describeChat(open, "P").canAct).toBe(false);
+    }
+  });
+  it("never approves what it cannot show in full", () => {
+    for (const payload of [
+      { detail: "" },
+      { detail: `${"x".repeat(5_000)}...` },
+      { permissionProfile: { fileSystem: "all" } },
+      { approvalScope: "computer-task" },
+    ]) {
+      expect(refuseAction(chat({}, payload), approve)).toContain("full request");
+      expect(refuseAction(chat({}, payload), decline)).toBeNull();
+    }
   });
 });
