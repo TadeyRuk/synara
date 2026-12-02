@@ -67,6 +67,7 @@ import { recoverGitHandoffOperations } from "./gitHandoffOperations";
 import { externalMcpRouteLayer } from "./externalMcp/httpRoute";
 import { hostRemoteWebSocketRouteLayer } from "./remoteSessions";
 import { hostConnectionRouteLayer } from "./hostConnections/httpRoute";
+import { tailnetWorkspacesLayer } from "./offload/tailnetWorkspaces";
 import { ExternalMcpGateway } from "./externalMcp/Services/ExternalMcpGateway";
 import { ExternalMcpService } from "./externalMcp/Services/ExternalMcpService";
 import { mcpConnectorsRouteLayer } from "./mcpConnectors/httpRoute";
@@ -249,7 +250,7 @@ export const createEffectServer = Effect.fn(function* (
     externalMcpRouteLayer,
     ...(remoteConnectionsUnavailableReason(config.stateDir)
       ? []
-      : [hostRemoteWebSocketRouteLayer, hostConnectionRouteLayer]),
+      : [hostRemoteWebSocketRouteLayer, hostConnectionRouteLayer, tailnetWorkspacesLayer]),
     mcpConnectorsRouteLayer,
   );
   const httpApp = yield* HttpRouter.toHttpEffect(routesLayer);

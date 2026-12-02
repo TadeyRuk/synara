@@ -30,6 +30,7 @@ interface HostConfig {
   readonly label: string;
   readonly url: string;
   readonly secret: string;
+  readonly workspace?: { readonly environmentId: string };
 }
 const decodeChats = Schema.decodeUnknownSync(OffloadChatsResponse);
 const decodeChat = Schema.decodeUnknownSync(OffloadChat);
@@ -184,13 +185,16 @@ export function makeOffloadClient(baseDir: string) {
       hosts: await Promise.all(
         (await hosts()).map(async (host) => {
           const { id, label, url } = host;
+          const workspace = host.workspace?.environmentId
+            ? { environmentId: host.workspace.environmentId }
+            : {};
           try {
             const response = await request(host, "/api/offload/chats", { method: "GET" }, 6_000);
             const { chats } = decodeChats(await response.json());
-            return { id, label, url, error: null, chats };
+            return { id, label, url, ...workspace, error: null, chats };
           } catch (error) {
             const message = error instanceof OffloadError ? error.message : "Unexpected response.";
-            return { id, label, url, error: message, chats: [] };
+            return { id, label, url, ...workspace, error: message, chats: [] };
           }
         }),
       ),

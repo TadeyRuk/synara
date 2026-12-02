@@ -388,7 +388,8 @@ export function WorkspacePanels() {
   const account = useQuery({ ...accountStatusQueryOptions(), enabled: controller });
   const connections = useQuery({
     ...connectionsQueryOptions(),
-    enabled: controller && account.data?.state === "signed-in",
+    // Tailnet machines need no account; account-paired hosts are still filtered per account.
+    enabled: controller && account.data !== undefined,
   });
   // A successful poll can advance frame retries even when React Query reuses the payload.
   useEffect(() => {

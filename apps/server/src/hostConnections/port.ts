@@ -210,8 +210,9 @@ export function makeHostConnectionsPort(deps: HostConnectionsPortDeps): HostConn
     async list() {
       return {
         connections: deps.registry.list(),
-        pairedHosts: await deps.listPaired(),
-        desiredHosts: (await deps.listDesired()).map((host) => ({
+        // Tailnet machines need no account, so a signed-out account must not hide them.
+        pairedHosts: await deps.listPaired().catch(() => []),
+        desiredHosts: (await deps.listDesired().catch(() => [])).map((host) => ({
           ...host,
           ...deps.registry.status(host.hostId),
         })),

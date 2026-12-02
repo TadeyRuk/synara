@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { OFFLOAD_TAILNET_AUTHORITY } from "@synara/contracts";
 import type {
   AccountStatus,
   ListHostConnectionsResponse,
@@ -26,6 +27,11 @@ export interface WorkspaceSession {
 }
 
 let sessions: readonly WorkspaceSession[] = [];
+
+/** The operator's own machines, reached over the tailnet without any account. */
+export function isTailnetWorkspace(scope: RemoteExecutionScope): boolean {
+  return scope.accountAuthority === OFFLOAD_TAILNET_AUTHORITY;
+}
 /** Automatic remounts of failed frames back off per computer until one becomes ready. */
 const automaticFrameRetries = new Map<string, { count: number; nextAt: number }>();
 const MAX_AUTOMATIC_FRAME_RETRY_MS = 5 * 60_000;
@@ -133,11 +139,13 @@ export function restoreConnectedWorkspaces(
   if (
     !context ||
     context.remote ||
-    !context.controller.capabilities.remoteConnections ||
-    status.state !== "signed-in" ||
-    accountStatusScope(status) !== controlAccountScope()
+    !context.controller.capabilities.remoteConnections
   )
     return;
+  const account =
+    status.state === "signed-in" && accountStatusScope(status) === controlAccountScope()
+      ? status
+      : undefined;
   const seen = new Set(sessions.map((session) => session.host.executionScope.environmentId));
   seen.add(context.controller.environmentId);
   const recovered: WorkspaceSession[] = [];
@@ -151,12 +159,14 @@ export function restoreConnectedWorkspaces(
     if (!host) continue;
     const scope = host.executionScope;
     if (
-      scope.userId !== status.me.id ||
-      scope.organizationId !== status.me.organization.id ||
-      scope.accountAuthority !== status.accountAuthority ||
-      !response.pairedHosts?.some(
-        (pair) => pair.hostId === host.hostId && pair.environmentId === scope.environmentId,
-      )
+      !isTailnetWorkspace(scope) &&
+      (!account ||
+        scope.userId !== account.me.id ||
+        scope.organizationId !== account.me.organization.id ||
+        scope.accountAuthority !== account.accountAuthority ||
+        !response.pairedHosts?.some(
+          (pair) => pair.hostId === host.hostId && pair.environmentId === scope.environmentId,
+        ))
     )
       continue;
     if (seen.has(scope.environmentId)) {
@@ -278,6 +288,7 @@ export function reconcileWorkspaceAccount(status: AccountStatus): void {
   if (readExecutionContext()?.remote) return;
   for (const session of sessions) {
     const scope = session.host.executionScope;
+    if (isTailnetWorkspace(scope)) continue;
     if (
       status.state !== "signed-in" ||
       status.me.id !== scope.userId ||

@@ -12,6 +12,12 @@ export const OffloadHost = Schema.Struct({
 });
 export type OffloadHost = typeof OffloadHost.Type;
 
+/**
+ * Account authority of machines reached directly over the tailnet, not through a Synara account.
+ * Their workspaces never depend on which account (if any) is signed in.
+ */
+export const OFFLOAD_TAILNET_AUTHORITY = "synara-tailnet";
+
 export const OffloadJob = Schema.Struct({
   id: OffloadId,
   hostId: TrimmedNonEmptyString,
@@ -82,6 +88,8 @@ export const OffloadChatsResult = Schema.Struct({
       /** Null while the machine answers; otherwise why its chats are missing. */
       error: Schema.NullOr(Schema.String),
       url: Schema.String,
+      /** Set once this Mac is signed in to the machine: its chats open as a full workspace. */
+      environmentId: Schema.optional(Schema.String),
       chats: Schema.Array(OffloadChatSummary),
     }),
   ),

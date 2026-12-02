@@ -5,9 +5,12 @@ import type { OffloadChat, OffloadChatAction } from "@synara/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
+import { openWorkspacePath } from "~/lib/hosts/workspaceCommands";
+import { useWorkspaceSessions } from "~/lib/hosts/workspaceSessions";
 import { openExternalLink } from "~/lib/linkChips";
 import { readNativeApi } from "../nativeApi";
 import { MachineBadge } from "./MachineBadge";
+import { offloadChatsQueryOptions } from "./offloadChats";
 import { Button } from "./ui/button";
 import {
   Dialog,
@@ -35,7 +38,31 @@ export function offloadTimeline(chat: Pick<OffloadChat, "messages" | "steps">) {
   );
 }
 
+/**
+ * Opens a machine's chat. When this Mac is signed in to that machine, the chat opens as the real
+ * Synara chat in its workspace; otherwise it falls back to this reduced view.
+ */
 export function OffloadChatDialog(props: { target: OffloadChatTarget; onClose: () => void }) {
+  const { target, onClose } = props;
+  const chats = useQuery(offloadChatsQueryOptions());
+  const environmentId = chats.data?.hosts.find((host) => host.id === target.hostId)?.environmentId;
+  const sessions = useWorkspaceSessions();
+  const workspace = environmentId
+    ? sessions.find((session) => session.host.executionScope.environmentId === environmentId)
+    : undefined;
+  const opened = useRef(false);
+  useEffect(() => {
+    if (!workspace || !environmentId || opened.current) return;
+    opened.current = true;
+    openWorkspacePath(environmentId, `/${target.threadId}`);
+    onClose();
+  }, [workspace, environmentId, target.threadId, onClose]);
+  // Wait for the machine list before choosing, so the reduced view does not flash first.
+  if (workspace || chats.isPending) return null;
+  return <OffloadChatConversation {...props} />;
+}
+
+function OffloadChatConversation(props: { target: OffloadChatTarget; onClose: () => void }) {
   const { target } = props;
   const queryClient = useQueryClient();
   const [reply, setReply] = useState("");

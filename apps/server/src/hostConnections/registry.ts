@@ -2,6 +2,7 @@ import { remoteUnaryRpc } from "./unaryRpc";
 import { classifyConnectionFailure } from "./failure";
 import type { RemoteResourcePool } from "./resourcePool";
 import { randomUUID } from "node:crypto";
+import { OFFLOAD_TAILNET_AUTHORITY } from "@synara/contracts";
 import type {
   HostConnection,
   HostConnectionState,
@@ -418,6 +419,8 @@ export class HostConnectionRegistry {
       const scope = desired.executionScope;
       if (
         scope &&
+        // Tailnet machines are reached without an account, so its sign-out cannot revoke them.
+        scope.accountAuthority !== OFFLOAD_TAILNET_AUTHORITY &&
         (!binding ||
           scope.accountAuthority !== binding.accountAuthority ||
           scope.userId !== binding.userId ||
