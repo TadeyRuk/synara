@@ -29,6 +29,46 @@ export function localMachineLabel(hostname: string, platform: string): string {
   return /mac/i.test(platform) ? "This Mac" : "This computer";
 }
 
+/** Agents this chat sent to other machines, newest first, with their live state. */
+export function useThreadOffloads(threadId: string | null, cwd: string | null) {
+  const hostsQuery = useQuery(offloadChatsQueryOptions());
+  const hosts = hostsQuery.data?.hosts ?? [];
+  const jobsQuery = useQuery({
+    queryKey: ["offload", "jobs", cwd],
+    queryFn: () => readNativeApi()!.offload.list({ cwd: cwd! }),
+    enabled: hosts.length > 0 && cwd !== null && threadId !== null,
+    retry: false,
+  });
+  const offloads = (jobsQuery.data?.jobs ?? [])
+    .filter((job) => job.sourceThreadId === threadId)
+    .flatMap((job) => {
+      const remoteThreadId = new URL(job.url).pathname.slice(1);
+      const host = hosts.find((entry) => entry.id === job.hostId);
+      const chat = host?.chats.find((entry) => entry.threadId === remoteThreadId);
+      if (!host || !(chat || host.error)) return [];
+      const status = chat ? OFFLOAD_STATUS[chat.status] : null;
+      const target: OffloadChatTarget = {
+        hostId: host.id,
+        hostLabel: host.label,
+        hostUrl: host.url,
+        threadId: remoteThreadId,
+        title: chat?.title || job.title,
+      };
+      return [
+        {
+          job,
+          host,
+          chat,
+          target,
+          state: host.error ? "Offline" : (status?.label ?? "Done"),
+          dot: host.error ? "bg-muted-foreground/40" : (status?.dot ?? "bg-emerald-500"),
+          running: !host.error && chat?.status === "running",
+        },
+      ];
+    });
+  return { hosts, offloads };
+}
+
 /** Where this chat runs, then anything it sent elsewhere. */
 export function ChatMachineBadges(props: {
   threadId: string;
@@ -37,25 +77,10 @@ export function ChatMachineBadges(props: {
   onManage: (() => void) | null;
 }) {
   const [target, setTarget] = useState<OffloadChatTarget | null>(null);
-  const hostsQuery = useQuery(offloadChatsQueryOptions());
-  const hosts = hostsQuery.data?.hosts ?? [];
-  const jobsQuery = useQuery({
-    queryKey: ["offload", "jobs", props.cwd],
-    queryFn: () => readNativeApi()!.offload.list({ cwd: props.cwd! }),
-    enabled: hosts.length > 0 && props.cwd !== null,
-    retry: false,
-  });
+  const { hosts, offloads: jobs } = useThreadOffloads(props.threadId, props.cwd);
   const machine = localMachineLabel(location.hostname, navigator.platform);
   const onTailnet = location.hostname.endsWith(".ts.net");
   if (hosts.length === 0 && !onTailnet) return null;
-  const jobs = (jobsQuery.data?.jobs ?? [])
-    .filter((job) => job.sourceThreadId === props.threadId)
-    .flatMap((job) => {
-      const threadId = new URL(job.url).pathname.slice(1);
-      const host = hosts.find((entry) => entry.id === job.hostId);
-      const chat = host?.chats.find((entry) => entry.threadId === threadId);
-      return host && (chat || host.error) ? [{ job, host, chat, threadId }] : [];
-    });
   // Everything live, or the most recent one when nothing is.
   const live = jobs.filter(({ chat }) => chat && chat.status !== "idle" && chat.status !== "error");
   const shown = (live.length > 0 ? live : jobs).slice(0, live.length > 0 ? 3 : 1);
@@ -74,29 +99,19 @@ export function ChatMachineBadges(props: {
       ) : (
         <MachineBadge label={machine} dot="bg-emerald-500" />
       )}
-      {shown.map(({ job, host, chat, threadId }) => {
-        const status = chat ? OFFLOAD_STATUS[chat.status] : null;
-        const state = host.error ? "Offline" : (status?.label ?? "Done");
+      {shown.map(({ job, host, target: chatTarget, state, dot, running }) => {
         return (
           <button
             key={job.id}
             type="button"
             className={BUTTON_CLASS_NAME}
             aria-label={`Offloaded to ${host.label}: ${state}. Open conversation`}
-            onClick={() =>
-              setTarget({
-                hostId: host.id,
-                hostLabel: host.label,
-                hostUrl: host.url,
-                threadId,
-                title: job.title,
-              })
-            }
+            onClick={() => setTarget(chatTarget)}
           >
             <MachineBadge
               label={`${host.label} · ${state}`}
-              dot={host.error ? "bg-muted-foreground/40" : (status?.dot ?? "bg-emerald-500")}
-              pulse={!host.error && chat?.status === "running"}
+              dot={dot}
+              pulse={running}
             />
           </button>
         );

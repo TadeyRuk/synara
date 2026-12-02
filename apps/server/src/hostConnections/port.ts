@@ -19,6 +19,7 @@ import type { HostsAccountSession } from "../accountSession";
 import { toAccountWsRpcError } from "../accountRpcErrors";
 import { controllerProtocol, dialHost, HostDialError } from "./dialer";
 import type { HostConnectionRegistry } from "./registry";
+import { connectTailnetHost, isTailnetHostId } from "../offload/tailnetWorkspaces";
 
 /** The outbound side: sessions THIS shell holds to other hosts. */
 export interface HostConnectionsPort {
@@ -190,6 +191,7 @@ export function makeHostConnectionsPort(deps: HostConnectionsPortDeps): HostConn
   };
   return {
     connect({ hostId }) {
+      if (isTailnetHostId(hostId)) return connectTailnetHost(deps.registry, hostId);
       const existing = pending.get(hostId);
       if (existing) return existing;
       const promise = connect(hostId);
@@ -202,6 +204,8 @@ export function makeHostConnectionsPort(deps: HostConnectionsPortDeps): HostConn
       return promise;
     },
     async disconnect({ hostId }) {
+      // Closing a tailnet workspace keeps the machine; removing it from Offload drops it.
+      if (isTailnetHostId(hostId)) return;
       revisions.set(hostId, (revisions.get(hostId) ?? 0) + 1);
       pending.delete(hostId);
       deps.registry.remove(hostId);

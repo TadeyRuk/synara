@@ -7,6 +7,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import {
+  type HostConnection,
   OFFLOAD_TAILNET_AUTHORITY,
   WS_COMPATIBILITY_QUERY,
   WS_FEATURE_PATH,
@@ -40,6 +41,22 @@ export interface TailnetWorkspaceHost {
 
 /** Registry ids stay apart from account-paired hosts. */
 export const tailnetHostId = (id: string) => `tailnet-${id}`;
+export const isTailnetHostId = (hostId: string) => hostId.startsWith("tailnet-");
+
+/** Frames open a tailnet machine through `hosts.connect`; it is never on the account directory. */
+export async function connectTailnetHost(
+  registry: HostConnectionRegistry,
+  hostId: string,
+): Promise<HostConnection> {
+  if (!registry.hasConnector(hostId))
+    throw new Error("This machine is not signed in on this Mac. Sign in to it again.");
+  const existing = registry.get(hostId);
+  if (existing && existing.state !== "revoked" && existing.state !== "incompatible") return existing;
+  await registry.probe(hostId, controllerProtocol);
+  const connection = registry.get(hostId);
+  if (!connection) throw new Error("The machine did not answer. Check that it is awake.");
+  return connection;
+}
 
 // Stream renewal re-runs this dial; keep it well inside a JS timer's range.
 const MAX_STREAM_LIFETIME_S = 7 * 24 * 3600;

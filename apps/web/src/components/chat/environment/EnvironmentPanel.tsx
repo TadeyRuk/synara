@@ -67,6 +67,7 @@ import {
 import { EnvironmentNotesSection } from "./EnvironmentNotesSection";
 import { EnvironmentBackgroundTasksSection } from "./EnvironmentBackgroundTasksSection";
 import { EnvironmentSubagentsSection } from "./EnvironmentSubagentsSection";
+import { EnvironmentOffloadsSection } from "./EnvironmentOffloadsSection";
 import { useThreadBackgroundTasks } from "../useThreadBackgroundTasks";
 import type { EnvironmentSubagentRoster } from "./EnvironmentSubagentsSection.logic";
 import { EnvironmentPinnedSection } from "./EnvironmentPinnedSection";
@@ -515,6 +516,10 @@ export function EnvironmentPanel({
             onClose();
           }}
         />
+      ) : null}
+
+      {activeThreadId && gitCwd ? (
+        <EnvironmentOffloadsSection threadId={activeThreadId} cwd={gitCwd} onOpened={onClose} />
       ) : null}
 
       {/*
