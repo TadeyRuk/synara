@@ -111,6 +111,26 @@ function hasUnsentProjectDraft(projectId: ProjectId): boolean {
   });
 }
 
+/**
+ * A removed frame never runs its own unmount cleanup, so whatever it subscribed to through
+ * the bridge would keep its whole realm alive. Releases those subscriptions with the frame.
+ */
+function ownedBy<Args extends unknown[]>(
+  signal: AbortSignal,
+  subscribe: (...args: Args) => () => void,
+): (...args: Args) => () => void {
+  return (...args) => {
+    if (signal.aborted) return () => {};
+    const unsubscribe = subscribe(...args);
+    const release = () => {
+      signal.removeEventListener("abort", release);
+      unsubscribe();
+    };
+    signal.addEventListener("abort", release, { once: true });
+    return release;
+  };
+}
+
 function selection(
   href = appHistory.location.href,
 ): { environmentId: string; path: string } | null {
@@ -234,14 +254,20 @@ function WorkspacePanel({
           presentation: {
             readWindowTranslucency: readDesktopWindowTranslucency,
             readZoomFactor: readDesktopZoomFactor,
-            subscribeZoomFactor: subscribeDesktopZoomFactor,
+            subscribeZoomFactor: ownedBy(lifetime.signal, subscribeDesktopZoomFactor),
             readCustomTitleBarState: () => window.desktopBridge?.customTitleBar?.getState(),
           },
-          keybindings: keybindingsBridge,
+          keybindings: {
+            ...keybindingsBridge,
+            subscribe: ownedBy(lifetime.signal, keybindingsBridge.subscribe),
+          },
           environment: readExecutionContext()!.controller,
-          sidebar: sidebarBridge,
+          sidebar: {
+            ...sidebarBridge,
+            subscribe: ownedBy(lifetime.signal, sidebarBridge.subscribe),
+          },
           sessions: readWorkspaceSessions,
-          subscribe: subscribeWorkspaceSessions,
+          subscribe: ownedBy(lifetime.signal, subscribeWorkspaceSessions),
           newChat: newLocalChat,
           reconnect: reconnectWorkspaceComputer,
           createProject: () => window.dispatchEvent(new Event(OPEN_CREATE_PROJECT_EVENT)),

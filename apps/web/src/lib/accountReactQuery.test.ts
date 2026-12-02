@@ -4,9 +4,11 @@
 // account-scoped data when a status refetch reveals a different identity
 // (an account switch performed by another client against the shared server).
 
-import type { AccountStatus } from "@synara/contracts";
+import { OFFLOAD_TAILNET_AUTHORITY, type AccountStatus } from "@synara/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { deactivateHost } from "./hosts/activeHost";
+import { readExecutionContext } from "./hosts/executionContext";
 import { remoteHostQueryKeys } from "./hosts/queries";
 import { readWorkspaceSessions } from "./hosts/workspaceSessions";
 
@@ -20,6 +22,16 @@ import {
 vi.mock("./hosts/workspaceSessions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./hosts/workspaceSessions")>()),
   readWorkspaceSessions: vi.fn(() => []),
+}));
+
+vi.mock("./hosts/executionContext", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./hosts/executionContext")>();
+  return { ...actual, readExecutionContext: vi.fn(actual.readExecutionContext) };
+});
+
+vi.mock("./hosts/activeHost", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./hosts/activeHost")>()),
+  deactivateHost: vi.fn(),
 }));
 
 vi.mock("~/nativeApi", () => ({
@@ -205,6 +217,47 @@ describe("watchAccountIdentityChanges", () => {
     expect(
       queryClient.getQueryData(accountQueryKeys.usageSummary("user_a", utcOffsetMinutes)),
     ).toEqual({ lifetimeTokens: 42 });
+    unsubscribe();
+  });
+});
+
+describe("watchAccountIdentityChanges inside a workspace frame", () => {
+  const remoteContext = (accountAuthority: string, userId: string) =>
+    ({
+      remote: {
+        environmentId: "env_remote",
+        accountAuthority,
+        userId,
+        organizationId: userId,
+        channel: "stable",
+      },
+    }) as unknown as ReturnType<typeof readExecutionContext>;
+
+  afterEach(async () => {
+    const actual = await vi.importActual<typeof import("./hosts/executionContext")>(
+      "./hosts/executionContext",
+    );
+    vi.mocked(readExecutionContext).mockImplementation(actual.readExecutionContext);
+    vi.mocked(deactivateHost).mockClear();
+  });
+
+  it("closes an account-paired frame when the account changes", () => {
+    vi.mocked(readExecutionContext).mockReturnValue(remoteContext("synara", "user_a"));
+    const queryClient = new QueryClient();
+    const unsubscribe = watchAccountIdentityChanges(queryClient);
+    queryClient.setQueryData<AccountStatus>(accountQueryKeys.status(), signedIn("user_b"));
+    expect(deactivateHost).toHaveBeenCalledTimes(1);
+    unsubscribe();
+  });
+
+  it("keeps a tailnet frame open, since it is reached without this account", () => {
+    vi.mocked(readExecutionContext).mockReturnValue(
+      remoteContext(OFFLOAD_TAILNET_AUTHORITY, OFFLOAD_TAILNET_AUTHORITY),
+    );
+    const queryClient = new QueryClient();
+    const unsubscribe = watchAccountIdentityChanges(queryClient);
+    queryClient.setQueryData<AccountStatus>(accountQueryKeys.status(), signedIn("user_a"));
+    expect(deactivateHost).not.toHaveBeenCalled();
     unsubscribe();
   });
 });

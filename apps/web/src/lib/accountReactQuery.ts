@@ -1,4 +1,8 @@
-import { readWorkspaceSessions, reconcileWorkspaceAccount } from "./hosts/workspaceSessions";
+import {
+  isTailnetWorkspace,
+  readWorkspaceSessions,
+  reconcileWorkspaceAccount,
+} from "./hosts/workspaceSessions";
 import {
   controlAccountScope,
   accountStatusScope,
@@ -180,6 +184,9 @@ export function watchAccountIdentityChanges(queryClient: QueryClient): () => voi
     const remote = readExecutionContext()?.remote;
     if (
       remote &&
+      // A tailnet machine is reached with its own owner session, never this account, so
+      // its scope carries no user to compare. Closing here would remount the frame forever.
+      !isTailnetWorkspace(remote) &&
       (status.state !== "signed-in" ||
         status.me.id !== remote.userId ||
         status.me.organization.id !== remote.organizationId ||
