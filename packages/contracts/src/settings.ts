@@ -161,6 +161,38 @@ export const NewThreadDefaults = Schema.Struct({
 });
 export type NewThreadDefaults = typeof NewThreadDefaults.Type;
 
+// Load balancer: spreads agents across interchangeable accounts of one provider so a single
+// account's usage limit is not burned through while others sit idle.
+export const LoadBalancerStrategy = Schema.Literals(["fill", "spread"]);
+export type LoadBalancerStrategy = typeof LoadBalancerStrategy.Type;
+
+export const LoadBalancerOnLimit = Schema.Literals(["wait", "switch"]);
+export type LoadBalancerOnLimit = typeof LoadBalancerOnLimit.Type;
+
+export const LoadBalancerPool = Schema.Struct({
+  id: TrimmedString.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  /** Every member must be an instance of this provider; pools never mix providers. */
+  provider: ProviderKind,
+  /** Accounts in priority order: "fill" uses them top to bottom. */
+  instanceIds: Schema.Array(ProviderInstanceId).check(Schema.isMaxLength(16)),
+  strategy: LoadBalancerStrategy.pipe(Schema.withDecodingDefault(() => "fill" as const)),
+  /** An account counts as full at this percent of its tightest usage window. */
+  capPercent: Schema.Number.check(Schema.isBetween({ minimum: 10, maximum: 100 })).pipe(
+    Schema.withDecodingDefault(() => 85),
+  ),
+  /** What a running chat does when its account hits a limit; "switch" is opt-in. */
+  onLimit: LoadBalancerOnLimit.pipe(Schema.withDecodingDefault(() => "wait" as const)),
+});
+export type LoadBalancerPool = typeof LoadBalancerPool.Type;
+
+export const LoadBalancerSettings = Schema.Struct({
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  pools: Schema.Array(LoadBalancerPool)
+    .check(Schema.isMaxLength(32))
+    .pipe(Schema.withDecodingDefault(() => [])),
+});
+export type LoadBalancerSettings = typeof LoadBalancerSettings.Type;
+
 export const ServerSettings = Schema.Struct({
   autoResumeAfterUsageLimits: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   // Server-owned epoch: disabling invalidates pending waits across a rapid re-enable/restart.
@@ -207,6 +239,7 @@ export const ServerSettings = Schema.Struct({
   providerInstances: ProviderInstanceConfigMap.pipe(Schema.withDecodingDefault(() => ({}))),
   skills: SkillsServerSettings.pipe(Schema.withDecodingDefault(() => ({}))),
   newThreadDefaults: NewThreadDefaults.pipe(Schema.withDecodingDefault(() => ({}))),
+  loadBalancer: LoadBalancerSettings.pipe(Schema.withDecodingDefault(() => ({}))),
   // When the first-run welcome tour was completed or skipped. Server-backed so a
   // browser-storage reset does not replay setup on an already configured install.
   onboardingCompletedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
@@ -239,6 +272,8 @@ const ProviderSettingsBasePatch = {
 
 export const ServerSettingsPatch = Schema.Struct({
   autoResumeAfterUsageLimits: Schema.optionalKey(Schema.Boolean),
+  // Replaces the whole load balancer config; pools are small and edited as one list.
+  loadBalancer: Schema.optionalKey(LoadBalancerSettings),
   enableAssistantStreaming: Schema.optionalKey(Schema.Boolean),
   enableProviderUpdateChecks: Schema.optionalKey(Schema.Boolean),
   keepAwakeMode: Schema.optionalKey(KeepAwakeMode),

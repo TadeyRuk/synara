@@ -78,6 +78,96 @@ describe("ServerSettingsService", () => {
     expect(result).toMatchObject({ autoResumeAfterUsageLimits: true, usageLimitRecoveryEpoch: 1 });
   });
 
+  it("persists load balancer pools across restart, dropping foreign-provider and duplicate accounts", async () => {
+    expect(Schema.decodeSync(ServerSettingsSchema)({}).loadBalancer).toEqual({
+      enabled: false,
+      pools: [],
+    });
+    const settings = await runWithSettings(
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsService;
+        const config = yield* ServerConfig;
+        yield* service.start;
+        yield* service.updateSettings({
+          providerInstances: {
+            claude_work: { driver: "claudeAgent", enabled: true, config: {} },
+            codex_alt: { driver: "codex", enabled: true, config: {} },
+          },
+        });
+        yield* service.updateSettings(
+          Schema.decodeUnknownSync(ServerSettingsPatchSchema)({
+            loadBalancer: {
+              enabled: true,
+              pools: [
+                {
+                  id: "claude",
+                  provider: "claudeAgent",
+                  // codex_alt belongs to another provider; claude_work repeats; ghost is not
+                  // configured so its provider is unknown and it is kept.
+                  instanceIds: ["claudeAgent", "codex_alt", "claude_work", "claude_work", "ghost"],
+                  strategy: "spread",
+                  capPercent: 70,
+                  onLimit: "switch",
+                },
+              ],
+            },
+          }),
+        );
+        return yield* Effect.gen(function* () {
+          const restarted = yield* ServerSettingsService;
+          yield* restarted.start;
+          return yield* restarted.getSettings;
+        }).pipe(
+          Effect.provide(
+            ServerSettingsLive.pipe(
+              Layer.provide(Layer.merge(NodeServices.layer, Layer.succeed(ServerConfig, config))),
+            ),
+          ),
+        );
+      }),
+    );
+    expect(settings.loadBalancer).toEqual({
+      enabled: true,
+      pools: [
+        {
+          id: "claude",
+          provider: "claudeAgent",
+          instanceIds: ["claudeAgent", "claude_work", "ghost"],
+          strategy: "spread",
+          capPercent: 70,
+          onLimit: "switch",
+        },
+      ],
+    });
+
+    // A later patch replaces the whole object, and an unrelated patch leaves it alone.
+    const cleared = await runWithSettings(
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsService;
+        yield* service.start;
+        yield* service.updateSettings({
+          loadBalancer: {
+            enabled: true,
+            pools: [
+              {
+                id: "a",
+                provider: "codex",
+                instanceIds: ["codex"],
+                strategy: "fill",
+                capPercent: 85,
+                onLimit: "wait",
+              },
+            ],
+          },
+        });
+        yield* service.updateSettings({ loadBalancer: { enabled: false, pools: [] } });
+        yield* service.updateSettings({ autoResumeAfterUsageLimits: true });
+        return yield* service.getSettings;
+      }),
+    );
+    expect(cleared.loadBalancer).toEqual({ enabled: false, pools: [] });
+  });
+
   it.each(["startup", "update"] as const)(
     "preserves a settings envelope from a newer build during %s",
     async (operation) => {

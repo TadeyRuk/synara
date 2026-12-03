@@ -19,6 +19,7 @@ import {
   type OrchestrationThreadActivity,
   type OrchestrationThread,
   type OrchestrationThreadShell,
+  type ModelSelection,
   type ProviderKind,
   type ProviderRuntimeEvent,
   type RuntimeMode,
@@ -39,7 +40,7 @@ import * as Semaphore from "effect/Semaphore";
 import { makeDrainableWorker, startDrainableWorkerProducers } from "@synara/shared/DrainableWorker";
 import { isGroupContainerKind } from "@synara/shared/projectContainers";
 import { providerSupportsNativeTurnSteering } from "@synara/shared/providerMetadata";
-import { isProviderKind } from "@synara/shared/providerInstances";
+import { isProviderKind, resolveModelSelectionInstanceId } from "@synara/shared/providerInstances";
 import {
   coalesceProviderRuntimeProgress,
   providerRuntimeCommandProgressKey,
@@ -62,6 +63,7 @@ import { copyAndAttributeStudioGeneratedImage } from "../../studioGeneratedImage
 import { stageAssistantImageAttachments } from "../../assistantImageAttachments.ts";
 import { ServerConfig } from "../../config.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
+import { LoadBalancer } from "../../loadBalancer/Services/LoadBalancer.ts";
 import { providerUsageRecoveryBindingKey } from "../../providerUsage/index.ts";
 import { ManagedAttachmentRepository } from "../../persistence/Services/ManagedAttachments.ts";
 import { ManagedAttachmentRepositoryLive } from "../../persistence/Layers/ManagedAttachments.ts";
@@ -134,6 +136,11 @@ import {
 // Layer: Server orchestration ingestion
 // Exports: ProviderRuntimeIngestionLive
 // Depends on: ProviderRuntimeEvent contracts, OrchestrationEngine, Projection repositories
+
+// How long an account without a reported reset time stays excluded from usage-limit switches.
+const USAGE_LIMIT_UNKNOWN_RESET_MS = 60 * 60_000;
+// How long the account a thread was just moved to stays excluded, whatever happens to the move.
+const USAGE_LIMIT_SWITCH_ATTEMPT_MS = 5 * 60_000;
 
 const providerTurnKey = (threadId: ThreadId, turnId: TurnId) => `${threadId}:${turnId}`;
 const providerCommandId = (event: ProviderRuntimeEvent, tag: string, target = "event"): CommandId =>
@@ -864,6 +871,212 @@ const make = Effect.gen(function* () {
   const deviceService = yield* Effect.serviceOption(DeviceService);
   const recoverySettings = yield* Effect.serviceOption(ServerSettingsService);
   const recoveryLiveAfter = new Date().toISOString();
+  const loadBalancer = yield* Effect.serviceOption(LoadBalancer);
+  // Accounts a thread must not be switched onto again, with the time each exclusion lapses.
+  // In memory on purpose: it only has to outlive the few seconds between a switch and the next
+  // limit, a restart merely lets one extra switch happen, and every switch still picks an
+  // account that is neither the current one nor known to be limited by usage.
+  const usageLimitSwitchExclusions = new Map<ThreadId, Map<string, number>>();
+  const excludeForUsageLimitSwitch = (threadId: ThreadId, instanceId: string, untilMs: number) => {
+    const exclusions = usageLimitSwitchExclusions.get(threadId) ?? new Map<string, number>();
+    exclusions.set(instanceId, Math.max(exclusions.get(instanceId) ?? 0, untilMs));
+    usageLimitSwitchExclusions.set(threadId, exclusions);
+  };
+  const activeUsageLimitSwitchExclusions = (threadId: ThreadId, nowMs: number): string[] => {
+    const exclusions = usageLimitSwitchExclusions.get(threadId);
+    if (!exclusions) return [];
+    for (const [instanceId, untilMs] of exclusions) {
+      if (untilMs <= nowMs) exclusions.delete(instanceId);
+    }
+    if (exclusions.size === 0) usageLimitSwitchExclusions.delete(threadId);
+    return Array.from(exclusions.keys());
+  };
+  // Decides whether a turn that ended on a usage limit moves to another account of its load
+  // balancer pool. Null keeps today's behaviour (wait for the reset). Never fails.
+  const planUsageLimitSwitch = Effect.fnUntraced(function* (input: {
+    readonly event: ProviderRuntimeEvent;
+    readonly threadId: ThreadId;
+    readonly selection: ModelSelection;
+    readonly limitedInstanceId: string;
+    readonly resetAt: string | null;
+  }) {
+    if (Option.isNone(loadBalancer)) return null;
+    const { event, threadId, selection, limitedInstanceId } = input;
+    const logContext = { threadId, turnId: event.turnId, from: limitedInstanceId };
+    const pool = yield* loadBalancer.value.findPool(selection);
+    if (pool === null) return null;
+    if (pool.onLimit !== "switch") {
+      yield* Effect.logInfo("usage-limit switch: pool waits for the reset", {
+        ...logContext,
+        pool: pool.id,
+        reason: "pool onLimit is wait",
+      });
+      return null;
+    }
+    if (
+      event.provider !== selection.provider ||
+      resolveModelSelectionInstanceId(selection) !== limitedInstanceId
+    ) {
+      // The event is from an account the thread already left; its limit says nothing about the
+      // account the thread runs on now.
+      yield* Effect.logInfo("usage-limit switch: ignored a limit from another account", {
+        ...logContext,
+        pool: pool.id,
+        currentInstanceId: resolveModelSelectionInstanceId(selection),
+        reason: "limit event is not from the thread's current account",
+      });
+      return null;
+    }
+    const nowMs = Date.now();
+    const resetMs = input.resetAt === null ? Number.NaN : Date.parse(input.resetAt);
+    // Without a usable reset time, assume the account stays limited for a while.
+    excludeForUsageLimitSwitch(
+      threadId,
+      limitedInstanceId,
+      Number.isFinite(resetMs) && resetMs > nowMs ? resetMs : nowMs + USAGE_LIMIT_UNKNOWN_RESET_MS,
+    );
+    const excluded = activeUsageLimitSwitchExclusions(threadId, nowMs);
+    const replacement = yield* loadBalancer.value.pickReplacementInstance(selection, excluded, {
+      threadId,
+      source: "switch-on-limit",
+    });
+    if (replacement === null) {
+      yield* Effect.logInfo("usage-limit switch: no other account, waiting for the reset", {
+        ...logContext,
+        pool: pool.id,
+        excluded,
+        reason: "no usable replacement account",
+      });
+      return null;
+    }
+    const to = resolveModelSelectionInstanceId(replacement);
+    // The target is excluded too, so a switch that cannot start (the thread falls back to the
+    // source account) can never bounce between the same two accounts.
+    excludeForUsageLimitSwitch(threadId, to, nowMs + USAGE_LIMIT_SWITCH_ATTEMPT_MS);
+    yield* Effect.logInfo("usage-limit switch: moving the thread to another account", {
+      ...logContext,
+      pool: pool.id,
+      to,
+      excluded,
+      reason: "account hit its usage limit and the pool switches on limit",
+    });
+    return { poolId: pool.id, from: limitedInstanceId, to, replacement };
+  });
+  type UsageLimitSwitchPlan = NonNullable<
+    Effect.Success<ReturnType<typeof planUsageLimitSwitch>>
+  > & {
+    // The wait the turn would have armed; restored when the switch cannot happen.
+    readonly fallbackRecovery: import("@synara/contracts").UsageLimitRecovery | undefined;
+  };
+  // Moves the thread to the planned account through the Hand off command path (the new session
+  // starts from the transcript) and resumes the interrupted work with the manual Resume command,
+  // so the work continues now instead of after the reset. Any failure falls back to today's
+  // behaviour: the wait the turn would have armed, and a paused goal.
+  const executeUsageLimitSwitch = Effect.fnUntraced(function* (input: {
+    readonly event: ProviderRuntimeEvent;
+    readonly threadId: ThreadId;
+    readonly eventTurnId: TurnId;
+    readonly now: string;
+    readonly plan: UsageLimitSwitchPlan;
+  }) {
+    const { event, threadId, eventTurnId, now, plan } = input;
+    const logContext = {
+      threadId,
+      turnId: eventTurnId,
+      pool: plan.poolId,
+      from: plan.from,
+      to: plan.to,
+    };
+    const readThread = () =>
+      orchestrationEngine
+        .getReadModel()
+        .pipe(Effect.map((model) => model.threads.find((entry) => entry.id === threadId)));
+    const fallBackToWait = Effect.gen(function* () {
+      if (plan.fallbackRecovery) {
+        yield* orchestrationEngine
+          .dispatch({
+            type: "thread.usage-limit.schedule",
+            commandId: providerCommandId(event, "usage-limit-switch-fallback-schedule", threadId),
+            threadId,
+            recovery: plan.fallbackRecovery,
+            createdAt: now,
+          })
+          .pipe(Effect.ignore);
+      }
+      const thread = yield* readThread();
+      if (thread && Boolean(activeThreadGoal(thread)?.trim()) && thread.goalPausedAt == null) {
+        yield* orchestrationEngine
+          .dispatch({
+            type: "thread.meta.update",
+            commandId: providerCommandId(event, "goal-auto-pause", threadId),
+            threadId,
+            goalPaused: true,
+          })
+          .pipe(Effect.ignore);
+      }
+    });
+    const before = yield* readThread();
+    if (
+      !before ||
+      before.deletedAt != null ||
+      before.archivedAt != null ||
+      before.latestTurn?.turnId !== eventTurnId ||
+      resolveModelSelectionInstanceId(before.modelSelection) !== plan.from
+    ) {
+      yield* Effect.logInfo("usage-limit switch: thread moved on, not switching", {
+        ...logContext,
+        reason: "thread no longer ends on the limited turn and account",
+      });
+      yield* fallBackToWait;
+      return;
+    }
+    const switched = yield* orchestrationEngine
+      .dispatch({
+        type: "thread.meta.update",
+        commandId: providerCommandId(event, "usage-limit-switch", threadId),
+        threadId,
+        modelSelection: plan.replacement,
+        providerHandoff: true,
+      })
+      .pipe(
+        Effect.as(true),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.failCause(cause)
+            : Effect.logWarning("usage-limit switch: the account switch was refused, waiting", {
+                ...logContext,
+                cause: Cause.pretty(cause),
+              }).pipe(Effect.as(false)),
+        ),
+      );
+    if (!switched) {
+      yield* fallBackToWait;
+      return;
+    }
+    yield* orchestrationEngine
+      .dispatch({
+        type: "thread.turn.resume",
+        commandId: providerCommandId(event, "usage-limit-switch-resume", threadId),
+        threadId,
+        createdAt: new Date().toISOString(),
+      })
+      .pipe(
+        Effect.tap(() =>
+          Effect.logInfo("usage-limit switch: switched account and resumed the work", {
+            ...logContext,
+            reason: "account hit its usage limit",
+          }),
+        ),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.failCause(cause)
+            : Effect.logWarning(
+                "usage-limit switch: switched account but could not resume the work",
+                { ...logContext, cause: Cause.pretty(cause) },
+              ).pipe(Effect.andThen(fallBackToWait)),
+        ),
+      );
+  });
   const projectionTurnRepository = yield* ProjectionTurnRepository;
   const projectionThreadActivityRepository = yield* ProjectionThreadActivityRepository;
   const projectionThreadSessionRepository = yield* ProjectionThreadSessionRepository;
@@ -3039,6 +3252,7 @@ const make = Effect.gen(function* () {
         yield* settleUnanswerablePendingInteractions(thread.id, event, now);
       }
 
+      let usageLimitSwitch: UsageLimitSwitchPlan | null = null;
       if (
         event.type === "session.started" ||
         event.type === "session.state.changed" ||
@@ -3151,6 +3365,56 @@ const make = Effect.gen(function* () {
                 bindingKey: source.bindingKey,
                 policyEpoch: source.policyEpoch,
               };
+            }
+          }
+
+          // A pool that switches on limit moves the thread to another account and resumes it at
+          // once. Switching is an explicit per-pool opt-in, so it does not depend on
+          // `autoResumeAfterUsageLimits`: that setting only governs waiting for a reset.
+          if (
+            event.type === "turn.completed" &&
+            event.payload.state === "failed" &&
+            event.payload.usageLimit !== undefined &&
+            eventTurnId &&
+            // A replayed historical failure must not move a thread now.
+            event.createdAt >= recoveryLiveAfter
+          ) {
+            const limited = (yield* orchestrationEngine.getReadModel()).threads.find(
+              (entry) => entry.id === thread.id,
+            );
+            if (
+              limited &&
+              limited.deletedAt == null &&
+              limited.archivedAt == null &&
+              limited.parentThreadId == null &&
+              limited.creationSource !== "provider_native" &&
+              !isExpiredSidechat(limited)
+            ) {
+              const plan = yield* planUsageLimitSwitch({
+                event,
+                threadId: thread.id,
+                selection: limited.modelSelection,
+                limitedInstanceId:
+                  event.providerInstanceId ??
+                  thread.session?.providerInstanceId ??
+                  readModelSelectionProviderInstanceId(limited.modelSelection) ??
+                  event.provider,
+                resetAt: event.payload.usageLimit.resetAt,
+              }).pipe(
+                Effect.catchCause((cause) =>
+                  Cause.hasInterruptsOnly(cause)
+                    ? Effect.failCause(cause)
+                    : Effect.logWarning("usage-limit switch: planning failed, waiting", {
+                        threadId: thread.id,
+                        cause: Cause.pretty(cause),
+                      }).pipe(Effect.as(null)),
+                ),
+              );
+              if (plan) {
+                usageLimitSwitch = { ...plan, fallbackRecovery: terminalRecovery };
+                // The switch replaces the wait; it is restored if the switch cannot happen.
+                terminalRecovery = undefined;
+              }
             }
           }
 
@@ -3329,9 +3593,11 @@ const make = Effect.gen(function* () {
                   ...(eventTurnId !== undefined ? { sourceTurnId: eventTurnId } : {}),
                   createdAt: now,
                 });
-              } else {
+              } else if (usageLimitSwitch === null) {
                 // A failed, aborted, cancelled, or interrupted turn must stop
                 // autonomous resurrection until the user explicitly resumes.
+                // (A usage-limit switch keeps the goal running: the work resumes on
+                // another account, and a refused switch pauses it itself.)
                 yield* orchestrationEngine.dispatch({
                   type: "thread.meta.update",
                   commandId: providerCommandId(event, "goal-auto-pause", thread.id),
@@ -3404,6 +3670,18 @@ const make = Effect.gen(function* () {
             ? undefined
             : (row) => row.lifecycleGeneration === exitedGeneration,
         );
+      }
+
+      // After the failed turn is settled and its interactions released, so the account switch
+      // sees a thread that is idle and has nothing left to answer.
+      if (usageLimitSwitch !== null && eventTurnId) {
+        yield* executeUsageLimitSwitch({
+          event,
+          threadId: thread.id,
+          eventTurnId,
+          now,
+          plan: usageLimitSwitch,
+        });
       }
 
       if (event.type === "user-input.resolved") {

@@ -225,6 +225,8 @@ import { ProviderCommandReactor } from "./orchestration/Services/ProviderCommand
 import { SidechatExpiryReactor } from "./orchestration/Services/SidechatExpiryReactor";
 import { ProjectionStateIncompleteError } from "./persistence/Errors";
 import { ProjectionSnapshotQuery } from "./orchestration/Services/ProjectionSnapshotQuery";
+import { balanceDispatchCommand } from "./loadBalancer/balanceDispatchCommand";
+import { LoadBalancer } from "./loadBalancer/Services/LoadBalancer";
 import { shouldPublishThreadShellForEvent } from "./orchestration/threadShellEvents";
 import { ProviderDiscoveryService } from "./provider/Services/ProviderDiscoveryService";
 import { discoverSkillsCatalog, synaraSkillsDir } from "./provider/skillsCatalog";
@@ -609,6 +611,8 @@ const makeWsRpcHandlersLayer = () =>
         }),
       );
       const agentGateway = Option.getOrUndefined(yield* Effect.serviceOption(AgentGateway));
+      // Optional: without the balancer a new chat keeps the account the composer picked.
+      const loadBalancer = Option.getOrUndefined(yield* Effect.serviceOption(LoadBalancer));
       const serverSettings = yield* ServerSettingsService;
       const keepAwake = yield* KeepAwakeService;
       const terminalManager = yield* TerminalManager;
@@ -1673,10 +1677,23 @@ const makeWsRpcHandlersLayer = () =>
               if (!isServerGroupsEnabled() && isGroupProjectCommand(command)) {
                 return yield* Effect.fail(new WsRpcError({ message: GROUPS_BETA_ONLY_MESSAGE }));
               }
-              const { command: normalizedCommand, prepareWorkspaceRoot } =
+              const { command: normalizedByPath, prepareWorkspaceRoot } =
                 yield* normalizeDispatchCommand({
                   command: withoutRemoteResumeComputerGrant(command, principal.ownerId),
                 });
+              const normalizedCommand = loadBalancer
+                ? yield* balanceDispatchCommand(
+                    {
+                      loadBalancer,
+                      getThreadShell: (threadId) =>
+                        projectionReadModelQuery.getThreadShellById(threadId).pipe(
+                          Effect.map(Option.getOrNull),
+                          Effect.catch(() => Effect.succeed(null)),
+                        ),
+                    },
+                    normalizedByPath,
+                  )
+                : normalizedByPath;
               // A paused/archived group's coordinator must not run turns —
               // the picker filters them out, but the server enforces it.
               if (

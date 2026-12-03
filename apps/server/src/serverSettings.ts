@@ -65,6 +65,7 @@ import {
   type ExternalProviderServer,
 } from "./providerCredentials";
 import { isProviderCredentialKey } from "./providerChildEnvironment.ts";
+import { normalizeLoadBalancerSettings } from "./loadBalancer/normalizeSettings.ts";
 
 export interface ServerSettingsShape {
   readonly start: Effect.Effect<void, ServerSettingsError>;
@@ -578,6 +579,13 @@ function prepareLegacyProviderImport(
   };
 }
 
+function providerOfInstance(settings: ServerSettings) {
+  const driverByInstanceId = new Map(
+    deriveProviderInstances(settings).map((instance) => [instance.instanceId, instance.driver]),
+  );
+  return (instanceId: string): ProviderKind | undefined => driverByInstanceId.get(instanceId);
+}
+
 function normalizeSettings(
   settingsPath: string,
   current: ServerSettings,
@@ -586,7 +594,18 @@ function normalizeSettings(
   const preservedPatch = enforceProviderEnvironmentSensitivity(
     preserveRedactedProviderInstanceEnvironment(current, patch),
   );
-  const next = applyServerSettingsPatch(current, preservedPatch);
+  const patched = applyServerSettingsPatch(current, preservedPatch);
+  const next =
+    patched.loadBalancer.pools.length === 0
+      ? patched
+      : {
+          ...patched,
+          // Pools never mix providers or repeat an account; fix that here so every writer agrees.
+          loadBalancer: normalizeLoadBalancerSettings(
+            patched.loadBalancer,
+            providerOfInstance(patched),
+          ),
+        };
   return Schema.decodeUnknownEffect(ServerSettings)({
     ...next,
     usageLimitRecoveryEpoch:

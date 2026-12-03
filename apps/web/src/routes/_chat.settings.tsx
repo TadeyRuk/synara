@@ -53,6 +53,7 @@ import { ChatsSettingsView } from "../components/settings/views/ChatsSettingsVie
 import { GeneralSettingsView } from "../components/settings/views/GeneralSettingsView";
 import { LayoutSettingsView } from "../components/settings/views/LayoutSettingsView";
 import { PrivacySettingsView } from "../components/settings/views/PrivacySettingsView";
+import { LoadBalancerSettingsSection } from "../components/settings/LoadBalancerSettings";
 import { UsageLimitSettingsSection } from "../components/settings/views/UsageLimitSettingsSection";
 import { WorktreeDefaultsSection } from "../components/settings/views/WorktreeDefaultsSection";
 import { Badge } from "../components/ui/badge";
@@ -195,7 +196,12 @@ function SettingsRouteView() {
             key={settingsTarget ?? ""}
             billingEnabled={billingEnabled && isController}
             target={settingsTarget}
-            overviewExtra={<UsageLimitSettingsSection {...binding} />}
+            overviewExtra={
+              <>
+                <UsageLimitSettingsSection {...binding} />
+                <LoadBalancerSettingsSection />
+              </>
+            }
           />
         );
       default:

@@ -80,6 +80,7 @@ import { PullRequestAutoFixServiceLive } from "./pullRequestAutoFix/Layers/PullR
 import { ComposerPredictionServiceLive } from "./composerPrediction/Layers/ComposerPredictionService";
 import { GitHubInboxServiceLive } from "./githubInbox/Layers/GitHubInboxService";
 import { ProviderHealthLive } from "./provider/Layers/ProviderHealth";
+import { LoadBalancerLive } from "./loadBalancer/Layers/LoadBalancer";
 import { makeServerProviderLayer } from "./provider/runtimeLayer";
 import { RemoteSessionRegistryLive } from "./remoteSessions/sessionRegistry";
 import { HostConnectionRegistryLive } from "./hostConnections/registry";
@@ -108,6 +109,10 @@ export function makeServerRuntimeServicesLayer(
     options.agentGatewayCredentialsLayer ?? AgentGatewayCredentialsWithSecretsLive;
   const serverSettingsLayer = ServerSettingsLive;
   const providerHealthLayer = ProviderHealthLive.pipe(Layer.provideMerge(serverSettingsLayer));
+  const loadBalancerLayer = LoadBalancerLive.pipe(
+    Layer.provideMerge(providerHealthLayer),
+    Layer.provideMerge(serverSettingsLayer),
+  );
   const checkpointStoreLayer = CheckpointStoreLive.pipe(Layer.provide(GitCoreLive));
 
   const checkpointDiffQueryLayer = CheckpointDiffQueryLive.pipe(
@@ -129,6 +134,8 @@ export function makeServerRuntimeServicesLayer(
   const runtimeIngestionLayer = ProviderRuntimeIngestionLive.pipe(
     Layer.provideMerge(runtimeServicesLayer),
     Layer.provideMerge(serverSettingsLayer),
+    // Optional: lets a pool that switches on limit move a limit-ended thread to another account.
+    Layer.provideMerge(loadBalancerLayer),
     Layer.provideMerge(GitCoreLive),
     // Share the gateway/deletion manager; a sibling layer cannot satisfy optional services.
     Layer.provideMerge(DeviceServiceLive),
@@ -293,7 +300,8 @@ export function makeServerRuntimeServicesLayer(
     Layer.provideMerge(ProviderRuntimeEventRepositoryLive),
     Layer.provideMerge(ThreadDiagnosticsQueryLive),
     Layer.provideMerge(serverSettingsLayer),
-    Layer.provideMerge(providerHealthLayer),
+    // Also supplies ProviderHealth (the balancer layer merges it through).
+    Layer.provideMerge(loadBalancerLayer),
     Layer.provideMerge(BrowserAutomationHostLive),
     // The gateway exposes device_* tools only where a backend can exist, but it
     // resolves the service on every platform to make that decision.
@@ -345,6 +353,7 @@ export function makeServerRuntimeServicesLayer(
     externalMcpGatewayLayer,
     mcpConnectorsLayer,
     providerHealthLayer,
+    loadBalancerLayer,
     ProjectPullRequestPinsLive,
     pullRequestServiceLayer,
     pullRequestAutoFixLayer,

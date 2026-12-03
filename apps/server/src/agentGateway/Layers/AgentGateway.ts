@@ -73,6 +73,7 @@ import { AgentGatewayOperationRepository } from "../Services/AgentGatewayOperati
 import { ProviderDiscoveryService } from "../../provider/Services/ProviderDiscoveryService.ts";
 import { ProviderHealth } from "../../provider/Services/ProviderHealth.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
+import { LoadBalancer } from "../../loadBalancer/Services/LoadBalancer.ts";
 import {
   AGENT_GATEWAY_TARGET_OPTIONS_DESCRIPTION,
   resolveAgentGatewayTarget,
@@ -207,6 +208,8 @@ export const makeAgentGateway = Effect.gen(function* () {
   const providerDiscovery = yield* ProviderDiscoveryService;
   const providerHealth = yield* ProviderHealth;
   const serverSettings = yield* ServerSettingsService;
+  // Optional so a graph without the balancer keeps every agent on the account it asked for.
+  const loadBalancer = Option.getOrUndefined(yield* Effect.serviceOption(LoadBalancer));
   const operationRepository = yield* AgentGatewayOperationRepository;
   const projectionTurns = yield* ProjectionTurnRepository;
   const eventStore = yield* OrchestrationEventStore;
@@ -398,6 +401,15 @@ export const makeAgentGateway = Effect.gen(function* () {
     serverConfig,
     loadProviderAvailabilities,
     requireThreadShell,
+    ...(loadBalancer
+      ? {
+          balanceTargetInstance: (target, context) =>
+            loadBalancer.resolveInstanceForNewThread(target, {
+              threadId: context.threadId,
+              source: "agent-gateway",
+            }),
+        }
+      : {}),
     authorizeManagedGoalCreation: (input) =>
       projectAgentService
         .authorizeManagedGoalCreation(input)

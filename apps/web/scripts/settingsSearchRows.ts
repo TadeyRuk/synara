@@ -63,6 +63,10 @@ export const SETTINGS_ROW_SOURCES: ReadonlyArray<{
     owners: { UsageLimitSettingsSection: "usage" },
   },
   {
+    file: "src/components/settings/LoadBalancerSettings.tsx",
+    owners: { LoadBalancerSettingsSection: "usage" },
+  },
+  {
     file: "src/components/settings/accounts/DefaultNewChatAccountRow.tsx",
     owners: { DefaultNewChatAccountRow: "general" },
   },

@@ -187,6 +187,11 @@ interface CreationCoordinatorDependencies {
     readonly callerThreadId: string;
     readonly targetProjectId: ProjectId;
   }) => Effect.Effect<void, ToolInputError>;
+  /** Load balancer hook: may move the resolved target to another account of the same provider. */
+  readonly balanceTargetInstance?: (
+    target: ModelSelection,
+    context: { readonly threadId: string },
+  ) => Effect.Effect<ModelSelection>;
 }
 
 export type GatewayCreationContext =
@@ -291,6 +296,7 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
     authorizeManagedGoalCreation,
     recordManagedWorkerThreads,
     assertCreateTargetProject,
+    balanceTargetInstance,
   } = dependencies;
   const lockIndex = yield* Semaphore.make(1);
   const locks = new Map<string, { readonly lock: Semaphore.Semaphore; users: number }>();
@@ -609,12 +615,19 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
             ),
           );
           const providerAvailability = providerAvailabilities.get(spec.target.provider);
-          const target = yield* resolveAgentGatewayTarget({
+          const resolvedTarget = yield* resolveAgentGatewayTarget({
             target: spec.target,
             discovery: providerDiscovery,
             ...(providerAvailability !== undefined ? { availability: providerAvailability } : {}),
             cwd: project.workspaceRoot,
           });
+          // Decided once at plan time so everything downstream (runtime mode checks, the
+          // thread.create command) sees the final account.
+          const target = balanceTargetInstance
+            ? yield* balanceTargetInstance(resolvedTarget, {
+                threadId: makeAgentCreationIds(operationId, index).threadId,
+              })
+            : resolvedTarget;
           const externalPolicy =
             context.kind === "external-client"
               ? resolveExternalMcpRuntimePolicy({

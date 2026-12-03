@@ -344,7 +344,11 @@ export function ProviderAccountsList(props: {
 
 // "5h 58% left · Weekly 39% left": the account's limits at a glance, from the same rows
 // the Usage page draws as meters.
-function ProviderAccountUsageSummary({ snapshot }: { snapshot: ServerProviderUsageSnapshot }) {
+export function ProviderAccountUsageSummary({
+  snapshot,
+}: {
+  snapshot: ServerProviderUsageSnapshot;
+}) {
   const { t } = useTranslation();
   if ((snapshot.status ?? "ok") !== "ok") return null;
   const summary = resolveProviderUsageSummary({
@@ -368,7 +372,7 @@ function ProviderAccountUsageSummary({ snapshot }: { snapshot: ServerProviderUsa
   );
 }
 
-function ProviderInstanceStatusLine(props: { status: ProviderAccountStatusSummary }) {
+export function ProviderInstanceStatusLine(props: { status: ProviderAccountStatusSummary }) {
   return (
     <StatusChip
       className="text-ui-xs text-muted-foreground"

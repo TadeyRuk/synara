@@ -84,6 +84,7 @@ import type { ToolContext } from "../../agentGateway/toolRuntime.ts";
 import { ProjectionSnapshotQuery } from "../Services/ProjectionSnapshotQuery.ts";
 import { ServerConfig } from "../../config.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
+import { LoadBalancer, type LoadBalancerShape } from "../../loadBalancer/Services/LoadBalancer.ts";
 import { runProviderRuntimeEventPump } from "../../provider/providerRuntimeEventPump.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
@@ -204,6 +205,24 @@ function createProviderServiceHarness(options?: { readonly persistedStream?: boo
     setSession,
   };
 }
+
+type SwitchTestPool = NonNullable<Effect.Success<ReturnType<LoadBalancerShape["findPool"]>>>;
+const switchTestPool = (onLimit: "wait" | "switch"): SwitchTestPool => ({
+  id: "pool-1",
+  provider: "codex",
+  instanceIds: ["codex", "codex-2", "codex-3"],
+  strategy: "fill",
+  capPercent: 90,
+  onLimit,
+});
+const manualResumeEvents = (events: ReadonlyArray<OrchestrationEvent>) =>
+  events.filter(
+    (event) =>
+      event.type === "thread.goal-continuation-requested" &&
+      event.payload.trigger === "manual-resume",
+  );
+const instanceOf = (thread: ProviderRuntimeTestThread) =>
+  thread.modelSelection.instanceId ?? thread.modelSelection.provider;
 
 async function waitForThread(
   engine: OrchestrationEngineShape,
@@ -433,6 +452,7 @@ describe("ProviderRuntimeIngestion", () => {
   async function createHarness(options?: {
     readonly startIngestion?: boolean;
     readonly autoResumeAfterUsageLimits?: boolean;
+    readonly loadBalancer?: LoadBalancerShape;
     readonly persistedStream?: boolean;
     readonly computerManager?: ComputerManager;
     readonly deviceManager?: DeviceManager;
@@ -477,6 +497,9 @@ describe("ProviderRuntimeIngestion", () => {
         ServerSettingsService.layerTest({
           autoResumeAfterUsageLimits: options?.autoResumeAfterUsageLimits ?? false,
         }),
+      ),
+      Layer.provideMerge(
+        options?.loadBalancer ? Layer.succeed(LoadBalancer, options.loadBalancer) : Layer.empty,
       ),
       Layer.provideMerge(NodeServices.layer),
     );
@@ -901,6 +924,236 @@ describe("ProviderRuntimeIngestion", () => {
       expect(
         (await Effect.runPromise(harness.serverSettings.getSettings)).usageLimitRecoveryEpoch,
       ).toBe(1);
+    });
+
+    describe("account switch on limit", () => {
+      // Fake balancer: the first free account in `candidates` that is not excluded or current.
+      function fakeBalancer(options: {
+        readonly pool: SwitchTestPool | null;
+        readonly candidates: ReadonlyArray<string>;
+      }) {
+        const picks: Array<{ from: string; excluded: ReadonlyArray<string> }> = [];
+        const shape: LoadBalancerShape = {
+          resolveInstanceForNewThread: (selection) => Effect.succeed(selection),
+          findPool: () => Effect.succeed(options.pool),
+          pickReplacementInstance: (selection, excluded) =>
+            Effect.sync(() => {
+              const from = selection.instanceId ?? selection.provider;
+              picks.push({ from, excluded: [...excluded] });
+              const next = options.candidates.find(
+                (instanceId) => instanceId !== from && !excluded.includes(instanceId),
+              );
+              return next ? ({ ...selection, instanceId: next } as typeof selection) : null;
+            }),
+        };
+        return { shape, picks };
+      }
+
+      const readEvents = async (harness: Awaited<ReturnType<typeof createHarness>>) =>
+        Array.from(await Effect.runPromise(Stream.runCollect(harness.engine.readEvents(0))));
+
+      async function limitFirstTurn(harness: Awaited<ReturnType<typeof createHarness>>) {
+        const turnId = await startLimitTurn(harness, "switch");
+        harness.emit(refusal(turnId, "switch"));
+        await waitForThread(harness.engine, (thread) => thread.session?.status === "error");
+        await harness.drain();
+        return turnId;
+      }
+
+      it.each([false, true])(
+        "moves the thread to another pool account and resumes it at once (auto-resume %s)",
+        async (autoResume) => {
+          vi.spyOn(providerUsageRecovery, "providerUsageRecoveryBindingKey").mockImplementation(
+            () => Effect.succeed(bindingKey),
+          );
+          const balancer = fakeBalancer({
+            pool: switchTestPool("switch"),
+            candidates: ["codex-2", "codex-3"],
+          });
+          const harness = await createHarness({
+            autoResumeAfterUsageLimits: autoResume,
+            loadBalancer: balancer.shape,
+          });
+          const turnId = await limitFirstTurn(harness);
+          await waitForThread(harness.engine, (thread) => instanceOf(thread) === "codex-2");
+          await harness.drain();
+
+          const settled = (await harness.readProjectedThread())!;
+          expect(settled.modelSelection).toMatchObject({
+            provider: "codex",
+            model: "gpt-5-codex",
+            instanceId: "codex-2",
+          });
+          expect(settled.latestTurn).toMatchObject({ turnId, state: "error" });
+          // Switching replaces the wait whatever the auto-resume setting says.
+          expect(settled.usageLimitRecovery ?? null).toBeNull();
+          expect(balancer.picks).toEqual([{ from: "codex", excluded: ["codex"] }]);
+          const events = await readEvents(harness);
+          const handoff = events.find(
+            (event) =>
+              event.type === "thread.meta-updated" && event.payload.providerHandoff !== undefined,
+          );
+          expect(
+            handoff?.type === "thread.meta-updated" && handoff.payload.providerHandoff,
+          ).toMatchObject({
+            sourceModelSelection: { provider: "codex", model: "gpt-5-codex", instanceId: "codex" },
+          });
+          const resumes = manualResumeEvents(events);
+          expect(resumes).toHaveLength(1);
+          expect(resumes[0]?.sequence).toBeGreaterThan(handoff!.sequence);
+          expect(
+            resumes[0]?.type === "thread.goal-continuation-requested" &&
+              resumes[0].payload.sourceTurnId,
+          ).toBe(turnId);
+        },
+      );
+
+      it("does not switch twice for one limited turn when the event is replayed", async () => {
+        const balancer = fakeBalancer({
+          pool: switchTestPool("switch"),
+          candidates: ["codex-2", "codex-3"],
+        });
+        const harness = await createHarness({ loadBalancer: balancer.shape });
+        const turnId = await startLimitTurn(harness, "switch");
+        const failed = refusal(turnId, "switch");
+        harness.emit(failed);
+        await waitForThread(harness.engine, (thread) => instanceOf(thread) === "codex-2");
+        await harness.drain();
+        harness.emit(failed);
+        await harness.drain();
+        expect(manualResumeEvents(await readEvents(harness))).toHaveLength(1);
+        expect(instanceOf((await harness.readProjectedThread())!)).toBe("codex-2");
+      });
+
+      it("waits for the reset when no other account is usable", async () => {
+        vi.spyOn(providerUsageRecovery, "providerUsageRecoveryBindingKey").mockImplementation(() =>
+          Effect.succeed(bindingKey),
+        );
+        const balancer = fakeBalancer({ pool: switchTestPool("switch"), candidates: [] });
+        const harness = await createHarness({
+          autoResumeAfterUsageLimits: true,
+          loadBalancer: balancer.shape,
+        });
+        const turnId = await startLimitTurn(harness, "switch");
+        harness.emit(refusal(turnId, "switch"));
+        await waitForThread(
+          harness.engine,
+          (thread) => thread.usageLimitRecovery != null && thread.session?.status === "error",
+        );
+        await harness.drain();
+        const settled = (await harness.readProjectedThread())!;
+        expect(settled.usageLimitRecovery).toMatchObject({ turnId, state: "waiting" });
+        expect(instanceOf(settled)).toBe("codex");
+        expect(balancer.picks).toHaveLength(1);
+        expect(manualResumeEvents(await readEvents(harness))).toHaveLength(0);
+      });
+
+      it.each([
+        ["the load balancer is off or the account is in no pool", null],
+        ["the pool waits for the reset", switchTestPool("wait")],
+      ])("keeps today's wait when %s", async (_label, poolValue) => {
+        vi.spyOn(providerUsageRecovery, "providerUsageRecoveryBindingKey").mockImplementation(() =>
+          Effect.succeed(bindingKey),
+        );
+        const balancer = fakeBalancer({ pool: poolValue, candidates: ["codex-2"] });
+        const harness = await createHarness({
+          autoResumeAfterUsageLimits: true,
+          loadBalancer: balancer.shape,
+        });
+        const turnId = await startLimitTurn(harness, "switch");
+        harness.emit(refusal(turnId, "switch"));
+        await waitForThread(
+          harness.engine,
+          (thread) => thread.usageLimitRecovery != null && thread.session?.status === "error",
+        );
+        await harness.drain();
+        const settled = (await harness.readProjectedThread())!;
+        expect(settled.usageLimitRecovery).toMatchObject({ turnId, state: "waiting" });
+        expect(instanceOf(settled)).toBe("codex");
+        expect(balancer.picks).toHaveLength(0);
+        expect(manualResumeEvents(await readEvents(harness))).toHaveLength(0);
+      });
+
+      it("never loops when the replacement account is limited too", async () => {
+        const balancer = fakeBalancer({ pool: switchTestPool("switch"), candidates: ["codex-2"] });
+        const harness = await createHarness({ loadBalancer: balancer.shape });
+        await limitFirstTurn(harness);
+        await waitForThread(harness.engine, (thread) => instanceOf(thread) === "codex-2");
+        await harness.drain();
+        expect(manualResumeEvents(await readEvents(harness))).toHaveLength(1);
+
+        // The resumed turn runs on codex-2 and hits its limit as well.
+        const secondTurnId = asTurnId("limit-switch-second-turn");
+        const second = {
+          provider: "codex" as const,
+          providerInstanceId: "codex-2",
+          threadId,
+          turnId: secondTurnId,
+          providerRefs: {},
+        };
+        harness.emit({
+          ...second,
+          type: "turn.started",
+          eventId: asEventId("limit-switch-second-start"),
+          createdAt: new Date().toISOString(),
+          payload: {},
+        });
+        await waitForThread(
+          harness.engine,
+          (thread) => thread.session?.activeTurnId === secondTurnId,
+        );
+        harness.emit({
+          ...second,
+          type: "turn.completed",
+          eventId: asEventId("limit-switch-second-failed"),
+          createdAt: new Date().toISOString(),
+          payload: {
+            state: "failed",
+            errorMessage: "Provider usage limit reached",
+            usageLimit: { resetAt: new Date(Date.now() + 60_000).toISOString() },
+          },
+        });
+        await waitForThread(
+          harness.engine,
+          (thread) =>
+            thread.session?.status === "error" && thread.latestTurn?.turnId === secondTurnId,
+        );
+        await harness.drain();
+
+        // Both accounts are excluded, so the second limit waits instead of switching back.
+        expect(balancer.picks).toEqual([
+          { from: "codex", excluded: ["codex"] },
+          { from: "codex-2", excluded: ["codex", "codex-2"] },
+        ]);
+        expect(instanceOf((await harness.readProjectedThread())!)).toBe("codex-2");
+        expect(manualResumeEvents(await readEvents(harness))).toHaveLength(1);
+      });
+
+      it("falls back to the wait when the account switch is refused", async () => {
+        vi.spyOn(providerUsageRecovery, "providerUsageRecoveryBindingKey").mockImplementation(() =>
+          Effect.succeed(bindingKey),
+        );
+        // A "replacement" on the account the thread already runs on is refused by the handoff.
+        const refusing: LoadBalancerShape = {
+          resolveInstanceForNewThread: (selection) => Effect.succeed(selection),
+          findPool: () => Effect.succeed(switchTestPool("switch")),
+          pickReplacementInstance: (selection) => Effect.succeed(selection),
+        };
+        const harness = await createHarness({
+          autoResumeAfterUsageLimits: true,
+          loadBalancer: refusing,
+        });
+        const turnId = await startLimitTurn(harness, "switch");
+        harness.emit(refusal(turnId, "switch"));
+        await waitForThread(
+          harness.engine,
+          (thread) => thread.usageLimitRecovery != null && thread.session?.status === "error",
+        );
+        await harness.drain();
+        const settled = (await harness.readProjectedThread())!;
+        expect(settled.usageLimitRecovery).toMatchObject({ turnId, state: "waiting" });
+        expect(manualResumeEvents(await readEvents(harness))).toHaveLength(0);
+      });
     });
   });
 

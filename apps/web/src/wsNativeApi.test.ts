@@ -429,6 +429,7 @@ describe("wsNativeApi", () => {
       settings: {
         autoResumeAfterUsageLimits: false,
         usageLimitRecoveryEpoch: 0,
+        loadBalancer: { enabled: false, pools: [] },
         enableAssistantStreaming: true,
         enableProviderUpdateChecks: true,
         keepAwakeMode: "off",

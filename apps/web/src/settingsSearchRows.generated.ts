@@ -361,6 +361,12 @@ export const GENERATED_SETTINGS_SEARCH_ROWS: readonly GeneratedSettingsSearchRow
     description: "settings:rateLimitWarningsDescription",
   },
   {
+    target: "setting-load-balancer",
+    section: "usage",
+    title: "settings:loadBalancer_enable",
+    description: "settings:loadBalancer_enableDescription",
+  },
+  {
     target: "setting-default-provider",
     section: "general",
     title: "settings:general_newChatAccount",

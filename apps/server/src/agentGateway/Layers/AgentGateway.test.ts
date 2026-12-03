@@ -100,6 +100,7 @@ import {
   type AgentGatewayOperationRecord,
 } from "../Services/AgentGatewayOperationRepository.ts";
 import { AgentGatewayLive } from "./AgentGateway.ts";
+import { LoadBalancer, type LoadBalancerShape } from "../../loadBalancer/Services/LoadBalancer.ts";
 import { ComputerService } from "../../computer/Services/ComputerService.ts";
 import { makeComputerServiceLayer } from "../../computer/Layers/ComputerService.ts";
 import { FakeComputerBackend } from "../../computer/FakeComputerBackend.ts";
@@ -407,6 +408,7 @@ function makeHarnessLayer(
     readonly dispatchDelayMs?: number;
     readonly interruptedOperations?: ReadonlyArray<AgentGatewayOperationRecord>;
     readonly providerStatuses?: ReadonlyArray<ServerProviderStatus>;
+    readonly loadBalancer?: LoadBalancerShape;
     readonly serverSettings?: Parameters<typeof ServerSettingsService.layerTest>[0];
     readonly existingBranches?: ReadonlyArray<string>;
     readonly existingWorktrees?: Readonly<Record<string, string>>;
@@ -1437,6 +1439,7 @@ function makeHarnessLayer(
         options.commandReceipts
           ? Layer.succeed(OrchestrationCommandReceiptRepository, options.commandReceipts)
           : Layer.empty,
+        options.loadBalancer ? Layer.succeed(LoadBalancer, options.loadBalancer) : Layer.empty,
       ),
     ),
     Layer.provide(
@@ -3419,6 +3422,39 @@ describe("AgentGateway", () => {
         }),
       );
       assert.deepEqual(toolResultJson((yield* diagnose()).result).findings, []);
+    }).pipe(Effect.provide(gatewayLayer));
+  });
+
+  it.effect("moves an agent-created thread to the account the load balancer picks", () => {
+    const decisions: Array<{ instanceId: string | undefined; threadId: string | undefined }> = [];
+    const loadBalancer: LoadBalancerShape = {
+      resolveInstanceForNewThread: (selection, context) =>
+        Effect.sync(() => {
+          decisions.push({ instanceId: selection.instanceId, threadId: context?.threadId });
+          return { ...selection, instanceId: "claude_work" } as typeof selection;
+        }),
+      pickReplacementInstance: () => Effect.succeed(null),
+      findPool: () => Effect.succeed(null),
+    };
+    const { gatewayLayer, makeHarness } = makeHarnessLayer(baseThreads, [], { loadBalancer });
+    return Effect.gen(function* () {
+      const harness = yield* makeHarness;
+      const response = yield* harness.callTool({
+        token: "token-parent",
+        name: "synara_create_thread",
+        args: { requestId: "create-balanced", prompt: "analyze the feature", provider: "grok" },
+      });
+      assert.isFalse(isToolError(response.result), toolErrorText(response.result));
+      const create = harness.dispatched.find((command) => command.type === "thread.create")!;
+      const turn = harness.dispatched.find((command) => command.type === "thread.turn.start")!;
+      assert.equal(create.type, "thread.create");
+      assert.equal(turn.type, "thread.turn.start");
+      if (create.type === "thread.create" && turn.type === "thread.turn.start") {
+        assert.equal(create.modelSelection.instanceId, "claude_work");
+        assert.equal(create.modelSelection.model, DEFAULT_MODEL_BY_PROVIDER.grok);
+        assert.deepEqual(turn.modelSelection, create.modelSelection);
+        assert.deepEqual(decisions, [{ instanceId: "grok", threadId: create.threadId }]);
+      }
     }).pipe(Effect.provide(gatewayLayer));
   });
 
