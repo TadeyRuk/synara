@@ -13,7 +13,7 @@ import { RemoteAgentResult } from "@synara/contracts";
 import { parseComputerInvocation } from "@synara/shared/computerInvocation";
 import { superviseHostConnections } from "./hostConnections/supervisor";
 import { remoteConnectionsUnavailableReason } from "./remoteFeaturePolicy";
-import { accountStateDirectory } from "./accountAuth";
+import { accountStateDirectory, toAccountHostPlatform } from "./accountAuth";
 import { REMOTE_NATIVE_UNAVAILABLE } from "@synara/shared/remoteCapabilities";
 import { AuthControlPlane } from "./auth/Services/AuthControlPlane";
 import { RemoteDeviceTrustRepository } from "./persistence/Services/RemoteDeviceTrust";
@@ -324,6 +324,7 @@ export function canManageExternalMcp(role: "owner" | "client"): boolean {
   return isOwnerRole(role);
 }
 
+const serverPlatform = toAccountHostPlatform(process.platform);
 const MAX_DIAGNOSTIC_CHILD_PROCESSES = 80;
 const MAX_DIAGNOSTIC_ARGS_CHARS = 500;
 
@@ -1077,6 +1078,7 @@ const makeWsRpcHandlersLayer = () =>
           providers: providerStatuses,
           availableEditors: resolveAvailableEditors(),
           designCanvas: designCanvasAccess(),
+          ...(serverPlatform ? { platform: serverPlatform } : {}),
         };
       });
 

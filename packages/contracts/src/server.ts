@@ -10,6 +10,7 @@ import {
 } from "./baseSchemas";
 import { KeybindingCommand, KeybindingRule, ResolvedKeybindingsConfig } from "./keybindings";
 import { EditorId } from "./editor";
+import { AccountHostPlatform } from "./account";
 import { ModelSelection, ProviderKind, ProviderStartOptions } from "./orchestration";
 import {
   ProviderDriverKind,
@@ -253,6 +254,8 @@ export const ServerConfig = Schema.Struct({
   availableEditors: Schema.Array(EditorId),
   /** Absent from servers older than the Pro gate; clients treat absence as locked. */
   designCanvas: Schema.optional(ServerDesignCanvasAccess),
+  /** The OS this server runs on, so the client can show which machine runs its chats. */
+  platform: Schema.optional(AccountHostPlatform),
 });
 export type ServerConfig = typeof ServerConfig.Type;
 

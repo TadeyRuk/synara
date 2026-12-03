@@ -24,6 +24,7 @@ import {
   OffloadError,
   repoRoot,
 } from "./offloadGit.ts";
+import { platformForUrl, readTailnetPlatforms } from "./tailnetPlatforms.ts";
 
 interface HostConfig {
   readonly id: string;
@@ -181,24 +182,32 @@ export function makeOffloadClient(baseDir: string) {
           throw error;
         }
       }),
-    chats: async (): Promise<OffloadChatsResult> => ({
-      hosts: await Promise.all(
-        (await hosts()).map(async (host) => {
-          const { id, label, url } = host;
-          const workspace = host.workspace?.environmentId
-            ? { environmentId: host.workspace.environmentId }
-            : {};
-          try {
-            const response = await request(host, "/api/offload/chats", { method: "GET" }, 6_000);
-            const { chats } = decodeChats(await response.json());
-            return { id, label, url, ...workspace, error: null, chats };
-          } catch (error) {
-            const message = error instanceof OffloadError ? error.message : "Unexpected response.";
-            return { id, label, url, ...workspace, error: message, chats: [] };
-          }
-        }),
-      ),
-    }),
+    chats: async (): Promise<OffloadChatsResult> => {
+      const [configured, platforms] = await Promise.all([hosts(), readTailnetPlatforms()]);
+      return {
+        hosts: await Promise.all(
+          configured.map(async (host) => {
+            const { id, label, url } = host;
+            const platform = platformForUrl(platforms, url);
+            const details = {
+              ...(host.workspace?.environmentId
+                ? { environmentId: host.workspace.environmentId }
+                : {}),
+              ...(platform ? { platform } : {}),
+            };
+            try {
+              const response = await request(host, "/api/offload/chats", { method: "GET" }, 6_000);
+              const { chats } = decodeChats(await response.json());
+              return { id, label, url, ...details, error: null, chats };
+            } catch (error) {
+              const message =
+                error instanceof OffloadError ? error.message : "Unexpected response.";
+              return { id, label, url, ...details, error: message, chats: [] };
+            }
+          }),
+        ),
+      };
+    },
     chat: async (hostId: string, threadId: string): Promise<OffloadChat> => {
       const response = await request(
         await findHost(hostId),

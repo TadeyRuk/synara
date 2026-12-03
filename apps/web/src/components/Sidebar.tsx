@@ -101,7 +101,6 @@ import {
   type ComponentType,
   type MouseEvent,
   type PointerEvent as ReactPointerEvent,
-  type CSSProperties,
   type ReactNode,
 } from "react";
 import {
@@ -497,6 +496,8 @@ import {
 import type { LastThreadRoute } from "../chatRouteRestore";
 import { useCopyPathToClipboard, useCopyThreadIdToClipboard } from "~/hooks/useCopyToClipboard";
 import { cn } from "~/lib/utils";
+import { MachinePlatformIcon, useSidebarMachines } from "./MachinePlatformIcon";
+import { SidebarChildBranch } from "./SidebarChildBranch";
 import {
   disclosureContentClassName,
   disclosureShellClassName,
@@ -1878,6 +1879,7 @@ export default function Sidebar() {
     pathname === "/remote" ? null : (optimisticActiveThreadId ?? routeActiveSidebarThreadId);
   const hideAutomationRunThreads = !appSettings.showAutomationRunThreads;
   const nestChildThreads = appSettings.nestAgentCreatedThreads;
+  const sidebarMachines = useSidebarMachines();
   // Parents whose agent-created children are folded away (default empty = expanded).
   const [collapsedChildParentIds, setCollapsedChildParentIds] = useState<ReadonlySet<ThreadId>>(
     () => new Set(),
@@ -6097,6 +6099,13 @@ export default function Sidebar() {
             <SidebarMetaChipStack chips={input.rightMetaChips} />
           </div>
         ) : null}
+        {/* Local and pinned rows only: every thread drawn here runs on this server. */}
+        {sidebarMachines?.local ? (
+          <MachinePlatformIcon
+            machine={sidebarMachines.local}
+            className={THREAD_ROW_META_CHIP_HOVER_FADE_CLASS_NAME}
+          />
+        ) : null}
         {input.threadJumpLabel ? (
           <ShortcutKbd
             shortcutLabel={input.threadJumpLabel}
@@ -6483,24 +6492,14 @@ export default function Sidebar() {
       );
     }
     if (depth > 0) {
-      const parentX = stemX(depth - 1);
-      const isLast = nesting?.isLastChild === true;
-      // The hook stops 4px short of this row's glyph.
-      const hookWidthPx = stemX(depth) - SIDEBAR_THREAD_GLYPH_CENTER_PX - 4 - parentX;
-      const parentStemStyle: CSSProperties = isLast
-        ? { left: parentX, width: hookWidthPx }
-        : { left: parentX };
+      // The branch's arrowhead stops 2px short of this row's glyph.
       stems.push(
-        <span
+        <SidebarChildBranch
           key="parent"
-          aria-hidden="true"
-          className={cn(
-            SIDEBAR_CHILD_STEM_CLASS_NAME,
-            isLast
-              ? "-top-px h-[calc(var(--app-density-row-height,1.75rem)/2+1px)] rounded-bl-md border-b border-l"
-              : "-inset-y-px border-l",
-          )}
-          style={parentStemStyle}
+          fromPx={stemX(depth - 1)}
+          toPx={stemX(depth) - SIDEBAR_THREAD_GLYPH_CENTER_PX - 2}
+          isLast={nesting?.isLastChild === true}
+          middle="var(--app-density-row-height,1.75rem)/2"
         />,
       );
     }
@@ -8528,6 +8527,7 @@ export default function Sidebar() {
                         visualActiveThreadId={activityVisualActiveThreadId}
                         settledOverrideByThreadId={activitySettledOverrideByThreadId}
                         childThreadNesting={activityChildThreadNesting}
+                        machines={sidebarMachines}
                         threadsHydrated={threadsHydrated}
                         scopeSelection={activityScope}
                         onScopeSelectionChange={setActivityScope}

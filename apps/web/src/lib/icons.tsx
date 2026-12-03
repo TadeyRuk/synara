@@ -1,7 +1,8 @@
 import { type CSSProperties, type FC, type SVGProps } from "react";
 import { PiSquareSplitHorizontal, PiSquareSplitVertical } from "react-icons/pi";
+import { FaWindows } from "react-icons/fa";
 import { RiApps2Line } from "react-icons/ri";
-import { SiGithub } from "react-icons/si";
+import { SiGithub, SiLinux } from "react-icons/si";
 import { VscMcp } from "react-icons/vsc";
 import { cn } from "./utils";
 import { CentralIcon, getCentralIconUrl, type CentralIconVariant } from "./central-icons";
@@ -189,6 +190,13 @@ export const PushIcon: LucideIcon = centralIconWrapper("cloud-simple-upload");
 // picture, so the glyph is hidden from the accessibility tree like the other icons here.
 export const GitHubIcon: LucideIcon = (props) => (
   <SiGithub className={props.className} style={props.style} aria-hidden />
+);
+// Machine OS marks for where a chat runs; hidden like GitHubIcon, so callers label the slot.
+export const LinuxIcon: LucideIcon = (props) => (
+  <SiLinux className={props.className} style={props.style} aria-hidden />
+);
+export const WindowsIcon: LucideIcon = (props) => (
+  <FaWindows className={props.className} style={props.style} aria-hidden />
 );
 // Issue state glyphs, GitHub's shapes from the same Central outline set: a ring with a dot
 // (open), a checked ring (closed as completed), and a struck ring (closed as not planned).

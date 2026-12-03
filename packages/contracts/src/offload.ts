@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 
+import { AccountHostPlatform } from "./account";
 import { IsoDateTime, TrimmedNonEmptyString } from "./baseSchemas";
 import { ModelSelection, RuntimeMode } from "./orchestration";
 
@@ -90,6 +91,8 @@ export const OffloadChatsResult = Schema.Struct({
       url: Schema.String,
       /** Set once this Mac is signed in to the machine: its chats open as a full workspace. */
       environmentId: Schema.optional(Schema.String),
+      /** The machine's OS as Tailscale reports it; absent when Tailscale cannot say. */
+      platform: Schema.optional(AccountHostPlatform),
       chats: Schema.Array(OffloadChatSummary),
     }),
   ),

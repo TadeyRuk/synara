@@ -32,6 +32,8 @@ import {
 } from "~/lib/icons";
 import { beginThreadDrag, endThreadDrag } from "~/lib/threadDrag";
 import { cn } from "~/lib/utils";
+import { type Machine, MachinePlatformIcon, type SidebarMachines } from "./MachinePlatformIcon";
+import { SidebarChildBranch } from "./SidebarChildBranch";
 import {
   SIDEBAR_CHILD_STEM_CLASS_NAME,
   SIDEBAR_ROW_ACTIVE_CLASS_NAME,
@@ -177,10 +179,13 @@ export function ActivityThreadRow({
   renderHoverCard,
   rowRef,
   childThreads,
+  machine = null,
 }: {
   thread: SidebarThreadSummary;
   project: Project | undefined;
   external?: ExternalActivityRow | undefined;
+  /** The machine this chat runs on, shown once chats span machines. */
+  machine?: Machine | null;
   isActive: boolean;
   isOpen?: boolean;
   isSettled: boolean;
@@ -398,7 +403,7 @@ export function ActivityThreadRow({
           >
             {thread.title}
           </span>
-          {external ? (
+          {external && !machine ? (
             <span
               data-slot="remote-thread-marker"
               className={cn(
@@ -411,6 +416,14 @@ export function ActivityThreadRow({
                 aria-hidden
               />
             </span>
+          ) : null}
+          {machine ? (
+            <MachinePlatformIcon
+              machine={machine}
+              className={
+                external?.entry ? sidebarHoverRevealHideClassName("activity-row") : undefined
+              }
+            />
           ) : null}
           {worktreeBadgeLabel ? (
             <WorktreeIcon
@@ -564,9 +577,12 @@ function ActivityChildThreadRow({
   onContextMenu,
   renderHoverCard,
   rowRef,
+  machine = null,
 }: {
   thread: SidebarThreadSummary;
   isLast: boolean;
+  /** The machine this chat runs on, shown once chats span machines. */
+  machine?: Machine | null;
   isActive: boolean;
   isOpen: boolean;
   hasPendingDraft: boolean;
@@ -607,14 +623,8 @@ function ActivityChildThreadRow({
           />
         }
       >
-        <span
-          aria-hidden="true"
-          className={cn(
-            SIDEBAR_CHILD_STEM_CLASS_NAME,
-            "left-4",
-            isLast ? "top-0 h-1/2 w-2.5 rounded-bl-md border-b border-l" : "-inset-y-px border-l",
-          )}
-        />
+        {/* Stem at left-4 (16px); the arrow tip stops 2px short of the glyph at pl-7.5 (30px). */}
+        <SidebarChildBranch fromPx={16} toPx={28} isLast={isLast} middle="50%" />
         <button
           ref={rowRef}
           type="button"
@@ -646,6 +656,7 @@ function ActivityChildThreadRow({
           >
             {thread.title}
           </span>
+          {machine ? <MachinePlatformIcon machine={machine} /> : null}
           {hasPendingDraft ? <SidebarDraftGlyph /> : null}
           {threadJumpLabel ? (
             <ShortcutKbd shortcutLabel={threadJumpLabel} title={threadJumpLabel} />
@@ -904,6 +915,7 @@ export function SidebarActivityView({
   onCreateChat,
   onAddProject,
   childThreadNesting = null,
+  machines = null,
 }: {
   threads: readonly SidebarThreadSummary[];
   projectById: ReadonlyMap<ProjectId, Project>;
@@ -954,6 +966,8 @@ export function SidebarActivityView({
    * Agent-created threads fold under their creator, sharing the project list's fold state.
    * Null while the "Child threads" setting is off: every thread keeps its own row.
    */
+  /** Where each thread runs; null hides machine icons. */
+  machines?: SidebarMachines | null;
   childThreadNesting?: {
     collapsedParentIds: ReadonlySet<ThreadId>;
     onToggleCollapsed: (threadId: ThreadId) => void;
@@ -1379,6 +1393,7 @@ export function SidebarActivityView({
           <ActivityChildThreadRow
             key={child.id}
             thread={child}
+            machine={machines?.local ?? null}
             isLast={index === rows.visible.length - 1 && rows.quietCount === 0}
             {...(visualActiveThreadId === child.id ? { rowRef: activeRowRef } : {})}
             isActive={visualActiveThreadId === child.id}
@@ -1427,12 +1442,19 @@ export function SidebarActivityView({
   ) => {
     const external = externalRows?.get(thread.id);
     const childThreads = external ? undefined : resolveRowChildThreads(thread);
+    const remoteEnvironmentId = external?.entry?.session?.host.executionScope.environmentId;
+    const machine = external
+      ? remoteEnvironmentId
+        ? (machines?.byEnvironmentId.get(remoteEnvironmentId) ?? null)
+        : null
+      : (machines?.local ?? null);
     const row = (
       <ActivityThreadRow
         key={thread.id}
         thread={thread}
         project={projectById.get(thread.projectId)}
         external={external}
+        machine={machine}
         {...(registerActiveRow && visualActiveThreadId === thread.id
           ? { rowRef: activeRowRef }
           : {})}

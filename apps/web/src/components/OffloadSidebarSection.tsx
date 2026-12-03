@@ -14,6 +14,7 @@ import {
 } from "../sidebarRowStyles";
 import { OffloadChatDialog, type OffloadChatTarget } from "./OffloadChatDialog";
 import { OFFLOAD_STATUS, offloadChatsQueryOptions } from "./offloadChats";
+import { MachinePlatformIcon } from "./MachinePlatformIcon";
 import { ProviderIcon } from "./ProviderIcon";
 import { DisclosureChevron } from "./ui/DisclosureChevron";
 import { SidebarGroup, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "./ui/sidebar";
@@ -93,6 +94,11 @@ export function OffloadSidebarSection() {
                             className="size-3.5 shrink-0"
                           />
                           <span className="min-w-0 flex-1 truncate text-ui">{chat.title}</span>
+                          {host.platform ? (
+                            <MachinePlatformIcon
+                              machine={{ platform: host.platform, label: host.label }}
+                            />
+                          ) : null}
                           {status ? (
                             <StatusDot
                               role="img"
