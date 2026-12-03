@@ -297,6 +297,7 @@ import {
 } from "./SidebarCustomizeList";
 import { AppRailMoreMenu } from "./AppRailMoreMenu";
 import { AppRailUsage } from "./AppRailUsage";
+import { CLI_PROXY_ACCOUNT_ID } from "./settings/cliProxy/cliProxyUsage.logic";
 import { ProjectDisclosureChevron, ProjectSidebarIcon } from "./ProjectSidebarIcon";
 import { ThreadHoverCardContent } from "./ThreadHoverCardContent";
 import { ProjectHoverCardContent } from "./ProjectHoverCardContent";
@@ -8297,6 +8298,12 @@ export default function Sidebar() {
         <AppRailUsage
           onOpenUsageSettings={() => {
             void navigate({ to: "/settings", search: { section: "usage", computer: "local" } });
+          }}
+          onOpenProxySettings={() => {
+            void navigate({
+              to: "/settings",
+              search: { section: "accounts", account: CLI_PROXY_ACCOUNT_ID },
+            });
           }}
         />
         <SidebarHelpMenu inRail {...sidebarHelpMenuProps} />

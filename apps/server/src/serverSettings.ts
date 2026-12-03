@@ -66,6 +66,11 @@ import {
 } from "./providerCredentials";
 import { isProviderCredentialKey } from "./providerChildEnvironment.ts";
 import { normalizeLoadBalancerSettings } from "./loadBalancer/normalizeSettings.ts";
+import {
+  CLI_PROXY_API_KEY_SECRET,
+  CLI_PROXY_MANAGEMENT_KEY_SECRET,
+  normalizeCliProxyBaseUrl,
+} from "./cliProxy/settings.ts";
 
 export interface ServerSettingsShape {
   readonly start: Effect.Effect<void, ServerSettingsError>;
@@ -168,9 +173,12 @@ export class ServerSettingsService extends ServiceMap.Service<
     Layer.effect(
       ServerSettingsService,
       Effect.gen(function* () {
-        const initialSettings = yield* normalizeSettings(
-          "<memory>",
-          DEFAULT_SERVER_SETTINGS,
+        const initialSettings = withCliProxyKeyFlags(
+          yield* normalizeSettings(
+            "<memory>",
+            DEFAULT_SERVER_SETTINGS,
+            overrides as ServerSettingsPatch,
+          ),
           overrides as ServerSettingsPatch,
         );
         const currentSettingsRef = yield* Ref.make<ServerSettings>(initialSettings);
@@ -193,8 +201,10 @@ export class ServerSettingsService extends ServiceMap.Service<
               derivePatch?.(projectSettings(current)) ?? patch,
               yield* Ref.get(legacyProviderImports),
             );
-            const next = yield* normalizeSettings("<memory>", current, prepared.patch);
+            const normalized = yield* normalizeSettings("<memory>", current, prepared.patch);
             yield* Ref.set(legacyProviderImports, prepared.imports);
+            // No secret store in memory: a stored key only flips its "configured" flag.
+            const next = withCliProxyKeyFlags(normalized, prepared.patch);
             return next;
           }).pipe(
             Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
@@ -586,13 +596,72 @@ function providerOfInstance(settings: ServerSettings) {
   return (instanceId: string): ProviderKind | undefined => driverByInstanceId.get(instanceId);
 }
 
+// The proxy keys live in the secret store. A patch's keys are written there by the caller and
+// must never reach the settings object; the address must be a usable http(s) address.
+function normalizeCliProxyPatch(
+  patch: ServerSettingsPatch,
+):
+  | { readonly _tag: "Ok"; readonly patch: ServerSettingsPatch }
+  | { readonly _tag: "InvalidAddress" } {
+  const cliProxy = patch.cliProxy;
+  if (cliProxy === undefined) return { _tag: "Ok", patch };
+  const { apiKey: _apiKey, managementKey: _managementKey, baseUrl, ...rest } = cliProxy;
+  if (baseUrl === undefined) return { _tag: "Ok", patch: { ...patch, cliProxy: rest } };
+  const normalized = normalizeCliProxyBaseUrl(baseUrl);
+  if (normalized === null) return { _tag: "InvalidAddress" };
+  return { _tag: "Ok", patch: { ...patch, cliProxy: { ...rest, baseUrl: normalized } } };
+}
+
+// The two secret writes a patch asks for: a value stores, "" clears, absent leaves it alone.
+function cliProxySecretWrites(
+  patch: ServerSettingsPatch,
+): ReadonlyArray<{ readonly name: string; readonly value: string }> {
+  const writes: Array<{ readonly name: string; readonly value: string }> = [];
+  const apiKey = patch.cliProxy?.apiKey;
+  if (apiKey !== undefined) writes.push({ name: CLI_PROXY_API_KEY_SECRET, value: apiKey.trim() });
+  const managementKey = patch.cliProxy?.managementKey;
+  if (managementKey !== undefined) {
+    writes.push({ name: CLI_PROXY_MANAGEMENT_KEY_SECRET, value: managementKey.trim() });
+  }
+  return writes;
+}
+
+// In-memory stand-in for the secret store's presence check (test layer only).
+function withCliProxyKeyFlags(
+  settings: ServerSettings,
+  patch: ServerSettingsPatch,
+): ServerSettings {
+  const apiKey = patch.cliProxy?.apiKey;
+  const managementKey = patch.cliProxy?.managementKey;
+  if (apiKey === undefined && managementKey === undefined) return settings;
+  return {
+    ...settings,
+    cliProxy: {
+      ...settings.cliProxy,
+      ...(apiKey !== undefined ? { apiKeyConfigured: apiKey.trim().length > 0 } : {}),
+      ...(managementKey !== undefined
+        ? { managementKeyConfigured: managementKey.trim().length > 0 }
+        : {}),
+    },
+  };
+}
+
 function normalizeSettings(
   settingsPath: string,
   current: ServerSettings,
   patch: ServerSettingsPatch,
 ): Effect.Effect<ServerSettings, ServerSettingsError> {
+  const cliProxyPatch = normalizeCliProxyPatch(patch);
+  if (cliProxyPatch._tag === "InvalidAddress") {
+    return Effect.fail(
+      new ServerSettingsError({
+        settingsPath,
+        detail: "The CLI proxy address must be an http or https address.",
+      }),
+    );
+  }
   const preservedPatch = enforceProviderEnvironmentSensitivity(
-    preserveRedactedProviderInstanceEnvironment(current, patch),
+    preserveRedactedProviderInstanceEnvironment(current, cliProxyPatch.patch),
   );
   const patched = applyServerSettingsPatch(current, preservedPatch);
   const next =
@@ -916,6 +985,38 @@ const makeServerSettings = Effect.gen(function* () {
       );
     });
 
+  // A CLI proxy key patch stores a non-empty value and removes the secret for "". The previous
+  // value is snapshotted first so a failed update restores it.
+  const replaceTrackedCliProxySecret = (
+    snapshots: ProviderSecretSnapshots,
+    name: string,
+    value: string,
+  ): Effect.Effect<void, ServerSettingsError> =>
+    value.length > 0
+      ? writeTrackedProviderSecret(
+          snapshots,
+          name,
+          providerEnvironmentTextEncoder.encode(value),
+          "CLI proxy key",
+        )
+      : Effect.gen(function* () {
+          if (!snapshots.has(name)) {
+            const previous = yield* secretStore
+              .get(name)
+              .pipe(
+                Effect.mapError((cause) =>
+                  secretStoreError("failed to snapshot CLI proxy key", cause),
+                ),
+              );
+            snapshots.set(name, previous === null ? null : Uint8Array.from(previous));
+          }
+          yield* secretStore
+            .remove(name)
+            .pipe(
+              Effect.mapError((cause) => secretStoreError("failed to remove CLI proxy key", cause)),
+            );
+        });
+
   const rollbackCredentialWrites = (
     providerSecrets: ProviderSecretSnapshots,
     providerPasswords: ProviderPasswordSnapshots,
@@ -1078,9 +1179,14 @@ const makeServerSettings = Effect.gen(function* () {
       };
     });
 
+  const isSecretConfigured = (name: string) =>
+    secretStore.get(name).pipe(Effect.map((value) => value !== null && value.byteLength > 0));
+
   const withCredentialState = (settings: ServerSettings) =>
     Effect.all({
       opencode: providerCredentials.isServerPasswordConfigured("opencode"),
+      cliProxyApiKey: isSecretConfigured(CLI_PROXY_API_KEY_SECRET),
+      cliProxyManagementKey: isSecretConfigured(CLI_PROXY_MANAGEMENT_KEY_SECRET),
     }).pipe(
       Effect.map(
         (configured): ServerSettings => ({
@@ -1091,6 +1197,11 @@ const makeServerSettings = Effect.gen(function* () {
               ...settings.providers.opencode,
               serverPasswordConfigured: configured.opencode,
             },
+          },
+          cliProxy: {
+            ...settings.cliProxy,
+            apiKeyConfigured: configured.cliProxyApiKey,
+            managementKeyConfigured: configured.cliProxyManagementKey,
           },
         }),
       ),
@@ -1365,11 +1476,15 @@ const makeServerSettings = Effect.gen(function* () {
                 );
               }
             }
+            // Validate before any secret is written; the keys themselves never enter settings.
             const normalized = yield* normalizeSettings(
               settingsPath,
               current,
               omitProviderPasswords(patch),
             );
+            for (const write of cliProxySecretWrites(patch)) {
+              yield* replaceTrackedCliProxySecret(providerSecretSnapshots, write.name, write.value);
+            }
             const next = yield* withCredentialState(normalized);
             const nextRevision = Math.max(disk.revision, yield* Ref.get(revisionRef)) + 1;
             const {

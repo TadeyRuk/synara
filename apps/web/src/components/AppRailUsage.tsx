@@ -30,7 +30,10 @@ import {
 } from "./AppRailUsage.logic";
 import { resolveEnvironmentProviderUsageSummary } from "./chat/environment/EnvironmentUsageSection.logic";
 import { ProviderAccountDot } from "./ProviderAccountMark";
+import { AppRailUsageOverview } from "./AppRailUsageOverview";
 import { ProviderIcon } from "./ProviderIcon";
+import { useCliProxy } from "./settings/cliProxy/useCliProxy";
+import { hasCliProxyAccounts } from "./settings/cliProxy/cliProxyUsage.logic";
 import { useProviderUsageMenuModel } from "./ProviderUsageMenuControl";
 import { ProviderUsagePanelContent } from "./ProviderUsagePanelContent";
 import {
@@ -220,7 +223,14 @@ function AppRailUsageRing({
 }
 
 /** Sits above Help: a ring per selected account, with the windows chosen in Settings → Usage. */
-export function AppRailUsage({ onOpenUsageSettings }: { onOpenUsageSettings: () => void }) {
+export function AppRailUsage({
+  onOpenUsageSettings,
+  onOpenProxySettings,
+}: {
+  onOpenUsageSettings: () => void;
+  /** Opens Settings → Accounts → CLI Proxy; without it the overview card has no gear. */
+  onOpenProxySettings?: (() => void) | undefined;
+}) {
   const { t } = useTranslation();
   const { settings, updateSettings } = useAppSettings();
   const settingsQuery = useQuery(serverSettingsQueryOptions());
@@ -233,9 +243,12 @@ export function AppRailUsage({ onOpenUsageSettings }: { onOpenUsageSettings: () 
     railUsageSelection(settings.railUsageInstanceIds, available),
     available,
   );
+  // The overview card appears only once the CLI proxy answers with accounts.
+  const cliProxy = useCliProxy();
+  const showOverview = hasCliProxyAccounts(cliProxy.usage);
   const otherUsage = useQuery(
     serverAllProviderUsageQueryOptions({
-      enabled: accounts.some(({ instance }) => instance.driver !== "antigravity"),
+      enabled: showOverview || accounts.some(({ instance }) => instance.driver !== "antigravity"),
       scope: "other",
     }),
   );
@@ -271,6 +284,15 @@ export function AppRailUsage({ onOpenUsageSettings }: { onOpenUsageSettings: () 
           onOpenUsageSettings={onOpenUsageSettings}
         />
       ))}
+      {showOverview && cliProxy.usage ? (
+        <AppRailUsageOverview
+          accounts={available}
+          snapshots={otherUsage.data}
+          proxyProviders={cliProxy.usage.providers}
+          onOpenUsageSettings={onOpenUsageSettings}
+          onOpenProxySettings={onOpenProxySettings}
+        />
+      ) : null}
       <Menu modal={false}>
         <MenuTrigger
           render={

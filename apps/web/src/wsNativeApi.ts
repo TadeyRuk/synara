@@ -882,6 +882,7 @@ export function createWsNativeApi(): NativeApi {
       getProviderUsageSnapshot: (input) =>
         executionRequest(WS_METHODS.serverGetProviderUsageSnapshot, input),
       listProviderUsage: (input) => executionRequest(WS_METHODS.serverListProviderUsage, input),
+      getCliProxyUsage: (input) => executionRequest(WS_METHODS.serverGetCliProxyUsage, input),
       consumeCodexResetCredit: (input) =>
         executionRequest(WS_METHODS.serverConsumeCodexResetCredit, input),
       getDiagnostics: () => executionRequest(WS_METHODS.serverGetDiagnostics),

@@ -110,6 +110,8 @@ export const NewThreadIcon: LucideIcon = centralIconWrapper("compose-pencil");
 // Command palette (⌘K) action glyphs: one Central outline set so the rows read as a family.
 export const ImportThreadIcon: LucideIcon = centralIconWrapper("import");
 export const UsageGaugeIcon: LucideIcon = centralIconWrapper("gauge");
+// A provider the app has no glyph for (a CLI proxy account of an unknown provider).
+export const ChipIcon: LucideIcon = centralIconWrapper("chip");
 export const BugReportIcon: LucideIcon = centralIconWrapper("bug");
 export const UserIcon: LucideIcon = centralIconWrapper("user");
 /** The "+" affordance behind every add/create action (Add project, activity header). */

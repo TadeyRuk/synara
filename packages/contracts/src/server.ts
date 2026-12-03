@@ -382,6 +382,59 @@ export type ServerListProviderUsageInput = typeof ServerListProviderUsageInput.T
 export const ServerListProviderUsageResult = Schema.Array(ServerProviderUsageSnapshot);
 export type ServerListProviderUsageResult = typeof ServerListProviderUsageResult.Type;
 
+// CLI proxy usage: one entry per login the proxy holds, grouped by the proxy's own provider id.
+// `provider` is the proxy's raw id ("claude", "codex", "xai", or any provider added later), not a
+// ProviderKind, so new providers show up without a contract change.
+export const CliProxyAccountState = Schema.Literals([
+  "serving", // answered a request recently
+  "ready", // usable, has usage data
+  "unused", // usable, no usage data yet
+  "limited", // the proxy has it in cooldown or quota-blocked
+  "disabled", // turned off in the proxy
+  "needs-sign-in", // the proxy says the login must be redone
+]);
+export type CliProxyAccountState = typeof CliProxyAccountState.Type;
+
+export const CliProxyAccount = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  label: TrimmedNonEmptyString,
+  state: CliProxyAccountState,
+  // Same shape as provider usage: window "5h" / "7d" (or the provider's own name), used %, reset.
+  limits: Schema.Array(ServerProviderUsageLimit),
+  observedAt: Schema.optional(IsoDateTime),
+});
+export type CliProxyAccount = typeof CliProxyAccount.Type;
+
+export const CliProxyProviderGroup = Schema.Struct({
+  provider: TrimmedNonEmptyString,
+  // Matching Synara provider when there is one (claude → claudeAgent, codex → codex, xai → grok).
+  providerKind: Schema.optional(ProviderKind),
+  accounts: Schema.Array(CliProxyAccount),
+});
+export type CliProxyProviderGroup = typeof CliProxyProviderGroup.Type;
+
+export const CliProxyStatus = Schema.Literals([
+  "disabled",
+  "ok",
+  "needs-key", // no management key configured, or the proxy rejected it
+  "unreachable",
+  "error",
+]);
+export type CliProxyStatus = typeof CliProxyStatus.Type;
+
+export const ServerGetCliProxyUsageInput = Schema.Struct({
+  forceRefresh: Schema.optional(Schema.Boolean),
+});
+export type ServerGetCliProxyUsageInput = typeof ServerGetCliProxyUsageInput.Type;
+
+export const ServerGetCliProxyUsageResult = Schema.Struct({
+  status: CliProxyStatus,
+  updatedAt: Schema.optional(IsoDateTime),
+  detail: Schema.optional(TrimmedNonEmptyString),
+  providers: Schema.Array(CliProxyProviderGroup),
+});
+export type ServerGetCliProxyUsageResult = typeof ServerGetCliProxyUsageResult.Type;
+
 export const ServerLocalServerAddress = Schema.Struct({
   host: TrimmedNonEmptyString,
   port: PositiveInt,

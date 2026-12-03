@@ -193,6 +193,26 @@ export const LoadBalancerSettings = Schema.Struct({
 });
 export type LoadBalancerSettings = typeof LoadBalancerSettings.Type;
 
+// CLI proxy (CLIProxyAPI): a local router holding its own provider logins. Synara reads each
+// account's usage from its management API. Keys live in the server secret store; settings only
+// carry whether each one is configured.
+export const CliProxySettings = Schema.Struct({
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  baseUrl: StringSetting.pipe(Schema.withDecodingDefault(() => "http://127.0.0.1:8317")),
+  apiKeyConfigured: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  managementKeyConfigured: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+});
+export type CliProxySettings = typeof CliProxySettings.Type;
+
+export const CliProxySettingsPatch = Schema.Struct({
+  enabled: Schema.optionalKey(Schema.Boolean),
+  baseUrl: Schema.optionalKey(StringSetting),
+  // Plain values are written to the secret store and never echoed back; "" clears the key.
+  apiKey: Schema.optionalKey(StringSetting),
+  managementKey: Schema.optionalKey(StringSetting),
+});
+export type CliProxySettingsPatch = typeof CliProxySettingsPatch.Type;
+
 export const ServerSettings = Schema.Struct({
   autoResumeAfterUsageLimits: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   // Server-owned epoch: disabling invalidates pending waits across a rapid re-enable/restart.
@@ -240,6 +260,7 @@ export const ServerSettings = Schema.Struct({
   skills: SkillsServerSettings.pipe(Schema.withDecodingDefault(() => ({}))),
   newThreadDefaults: NewThreadDefaults.pipe(Schema.withDecodingDefault(() => ({}))),
   loadBalancer: LoadBalancerSettings.pipe(Schema.withDecodingDefault(() => ({}))),
+  cliProxy: CliProxySettings.pipe(Schema.withDecodingDefault(() => ({}))),
   // When the first-run welcome tour was completed or skipped. Server-backed so a
   // browser-storage reset does not replay setup on an already configured install.
   onboardingCompletedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
@@ -274,6 +295,7 @@ export const ServerSettingsPatch = Schema.Struct({
   autoResumeAfterUsageLimits: Schema.optionalKey(Schema.Boolean),
   // Replaces the whole load balancer config; pools are small and edited as one list.
   loadBalancer: Schema.optionalKey(LoadBalancerSettings),
+  cliProxy: Schema.optionalKey(CliProxySettingsPatch),
   enableAssistantStreaming: Schema.optionalKey(Schema.Boolean),
   enableProviderUpdateChecks: Schema.optionalKey(Schema.Boolean),
   keepAwakeMode: Schema.optionalKey(KeepAwakeMode),

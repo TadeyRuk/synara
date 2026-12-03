@@ -431,6 +431,8 @@ import {
   ServerGetProviderUsageSnapshotResult,
   ServerListProviderUsageInput,
   ServerListProviderUsageResult,
+  ServerGetCliProxyUsageInput,
+  ServerGetCliProxyUsageResult,
   ServerLifecycleStreamEvent,
   ServerGetSettingsResult,
   ServerKeepAwakeUpdatedPayload,
@@ -1690,6 +1692,12 @@ export const WsServerListProviderUsageRpc = Rpc.make(WS_METHODS.serverListProvid
   error: WsRpcError,
 });
 
+export const WsServerGetCliProxyUsageRpc = Rpc.make(WS_METHODS.serverGetCliProxyUsage, {
+  payload: ServerGetCliProxyUsageInput,
+  success: ServerGetCliProxyUsageResult,
+  error: WsRpcError,
+});
+
 export const WsServerConsumeCodexResetCreditRpc = Rpc.make(
   WS_METHODS.serverConsumeCodexResetCredit,
   {
@@ -2673,6 +2681,7 @@ export type WsFeatureRpc =
   | typeof WsServerStopLocalServerRpc
   | typeof WsServerGetProviderUsageSnapshotRpc
   | typeof WsServerListProviderUsageRpc
+  | typeof WsServerGetCliProxyUsageRpc
   | typeof WsServerConsumeCodexResetCreditRpc
   | typeof WsStatsGetProfileStatsRpc
   | typeof WsStatsGetProfileTokenStatsRpc
@@ -2909,6 +2918,7 @@ const wsApplicationRpcGroup = RpcGroup.make(
   WsServerStopLocalServerRpc,
   WsServerGetProviderUsageSnapshotRpc,
   WsServerListProviderUsageRpc,
+  WsServerGetCliProxyUsageRpc,
   WsServerConsumeCodexResetCreditRpc,
   WsStatsGetProfileStatsRpc,
   WsStatsGetProfileTokenStatsRpc,

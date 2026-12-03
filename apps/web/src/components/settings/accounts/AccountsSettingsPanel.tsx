@@ -25,6 +25,9 @@ import { serverAllProviderUsageQueryOptions } from "~/lib/serverReactQuery";
 import { Button } from "../../ui/button";
 import { ProviderUsageCard } from "../ProviderUsageSettingsPanel";
 import { PROVIDER_INSTALL_SETTINGS } from "../providers/providerInstallSettings";
+import { CliProxyEntryRow } from "../cliProxy/CliProxyEntryRow";
+import { CLI_PROXY_ACCOUNT_ID } from "../cliProxy/cliProxyUsage.logic";
+import { CliProxySettingsView } from "../cliProxy/CliProxySettingsView";
 import { SettingsEmptyState } from "../SettingsPanelPrimitives";
 import { ProviderAccountEditor } from "./ProviderAccountEditor";
 import { ProviderAccountsList } from "./ProviderAccountsList";
@@ -67,6 +70,10 @@ export function AccountsSettingsPanel({
   const enabledConfigs = PROVIDER_INSTALL_SETTINGS.filter((config) =>
     isProviderOnAccountsPage(config.provider, settings.disabledProviders),
   );
+
+  if (accountId === CLI_PROXY_ACCOUNT_ID) {
+    return <CliProxySettingsView onBack={() => onOpenAccount(null)} />;
+  }
 
   if (accountId !== null) {
     const account = getProviderInstanceOptions(settings).find(
@@ -115,8 +122,17 @@ export function AccountsSettingsPanel({
     );
   }
 
+  const cliProxyEntry = (
+    <CliProxyEntryRow active={active} onOpen={() => onOpenAccount(CLI_PROXY_ACCOUNT_ID)} />
+  );
+
   if (enabledConfigs.length === 0) {
-    return <SettingsEmptyState>{t("settings:accounts_noProviders")}</SettingsEmptyState>;
+    return (
+      <div className="space-y-6">
+        {cliProxyEntry}
+        <SettingsEmptyState>{t("settings:accounts_noProviders")}</SettingsEmptyState>
+      </div>
+    );
   }
 
   const accounts = getProviderInstanceOptions(settings);
@@ -127,6 +143,7 @@ export function AccountsSettingsPanel({
 
   return (
     <div className="space-y-6">
+      {cliProxyEntry}
       {listedConfigs.map((config) => (
         <ProviderAccountsList
           key={config.provider}

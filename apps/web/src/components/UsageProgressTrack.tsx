@@ -4,6 +4,8 @@
 
 import { cn } from "~/lib/utils";
 
+import { usageLevel, type UsageLevel } from "./settings/cliProxy/cliProxyUsage.logic";
+
 function clampPercent(value: number): number {
   return Math.min(100, Math.max(0, value));
 }
@@ -57,5 +59,38 @@ export function UsageProgressTrack({
         </div>
       ) : null}
     </div>
+  );
+}
+
+// The only colour on the CLI proxy surfaces: how much of a window is used.
+const USAGE_LEVEL_FILL_CLASS_NAME: Record<UsageLevel, string> = {
+  ok: "bg-success",
+  warn: "bg-warning",
+  high: "bg-destructive",
+};
+
+/**
+ * Thin "used" line for one usage window: green below 60%, yellow to 85%, red above. `percent`
+ * is the share used (the track is drawn by {@link UsageProgressTrack}, whose width prop is
+ * simply the filled share). Without a value it draws the empty track.
+ */
+export function UsageLineGauge({
+  label,
+  percent,
+  className,
+}: {
+  label: string;
+  percent: number | null | undefined;
+  className?: string | undefined;
+}) {
+  const hasValue = percent !== null && percent !== undefined;
+  return (
+    <UsageProgressTrack
+      label={label}
+      remainingPercent={hasValue ? percent : 0}
+      className={cn("h-1 bg-muted", className)}
+      fillClassName={hasValue ? USAGE_LEVEL_FILL_CLASS_NAME[usageLevel(percent)] : "bg-transparent"}
+      markerClassName=""
+    />
   );
 }

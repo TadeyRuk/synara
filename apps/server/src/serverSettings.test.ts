@@ -14,6 +14,9 @@ import {
 import { Effect, FileSystem, Layer, Schema, Stream } from "effect";
 import { isBetaFeatureEnabled } from "@synara/shared/betaFeatures";
 import { describe, expect, it } from "vitest";
+import { ServerSecretStoreLive } from "./auth/Layers/ServerSecretStore";
+import { ServerSecretStore } from "./auth/Services/ServerSecretStore";
+import { CLI_PROXY_API_KEY_SECRET, CLI_PROXY_MANAGEMENT_KEY_SECRET } from "./cliProxy/settings.ts";
 import { providerDisabledSettingsMessage } from "./provider/enabledProviderAdapter";
 import { ServerConfig } from "./config";
 import { ProviderCredentials, ProviderCredentialsLive } from "./providerCredentials";
@@ -36,10 +39,19 @@ const serverConfigLayer = ServerConfig.layerTest(process.cwd(), {
   prefix: "synara-settings-test-",
 }).pipe(Layer.provide(NodeServices.layer));
 const makeTestLayer = Layer.merge(NodeServices.layer, serverConfigLayer);
-const testLayer = Layer.merge(makeTestLayer, ServerSettingsLive.pipe(Layer.provide(makeTestLayer)));
+// The store reads the same secrets directory as the one inside ServerSettingsLive.
+const testLayer = Layer.mergeAll(
+  makeTestLayer,
+  ServerSettingsLive.pipe(Layer.provide(makeTestLayer)),
+  ServerSecretStoreLive.pipe(Layer.provide(makeTestLayer)),
+);
 
 const runWithSettings = <A, E>(
-  effect: Effect.Effect<A, E, ServerSettingsService | ServerConfig | FileSystem.FileSystem>,
+  effect: Effect.Effect<
+    A,
+    E,
+    ServerSettingsService | ServerConfig | FileSystem.FileSystem | ServerSecretStore
+  >,
 ) => Effect.runPromise(effect.pipe(Effect.provide(testLayer)) as Effect.Effect<A, E, never>);
 
 describe("ServerSettingsService", () => {
@@ -483,6 +495,152 @@ describe("ServerSettingsService", () => {
     expect(JSON.stringify(result.view)).not.toContain("opencode-secret");
     expect(JSON.stringify(result.view)).not.toContain('"serverPassword"');
     expect(result.persisted).not.toContain("opencode-secret");
+  });
+
+  it("keeps CLI proxy keys in the secret store and reports only whether they are set", async () => {
+    const result = await runWithSettings(
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsService;
+        const { settingsPath } = yield* ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const secrets = yield* ServerSecretStore;
+        const config = yield* ServerConfig;
+        yield* service.start;
+        const initial = yield* service.getSettings;
+        const view = yield* service.updateSettingsView({
+          cliProxy: {
+            enabled: true,
+            baseUrl: " http://localhost:9000/ ",
+            apiKey: "proxy-api-secret",
+            managementKey: "proxy-management-secret",
+          },
+        });
+        const internal = yield* service.getSettings;
+        const persisted = yield* fs.readFileString(settingsPath);
+        const stored = yield* secrets.get(CLI_PROXY_MANAGEMENT_KEY_SECRET);
+        // A later patch that leaves the keys out keeps them; "" clears just that key.
+        const kept = yield* service.updateSettings({ cliProxy: { enabled: false } });
+        const cleared = yield* service.updateSettings({ cliProxy: { apiKey: "" } });
+        const clearedApiSecret = yield* secrets.get(CLI_PROXY_API_KEY_SECRET);
+        const keptManagementSecret = yield* secrets.get(CLI_PROXY_MANAGEMENT_KEY_SECRET);
+        const restarted = yield* Effect.gen(function* () {
+          const next = yield* ServerSettingsService;
+          yield* next.start;
+          return yield* next.getSettings;
+        }).pipe(
+          Effect.provide(
+            ServerSettingsLive.pipe(
+              Layer.provide(Layer.merge(NodeServices.layer, Layer.succeed(ServerConfig, config))),
+            ),
+          ),
+        );
+        return {
+          initial,
+          view,
+          internal,
+          persisted,
+          stored,
+          kept,
+          cleared,
+          clearedApiSecret,
+          keptManagementSecret,
+          restarted,
+        };
+      }),
+    );
+
+    expect(result.initial.cliProxy).toEqual({
+      enabled: false,
+      baseUrl: "http://127.0.0.1:8317",
+      apiKeyConfigured: false,
+      managementKeyConfigured: false,
+    });
+    expect(result.view.cliProxy).toEqual({
+      enabled: true,
+      baseUrl: "http://localhost:9000",
+      apiKeyConfigured: true,
+      managementKeyConfigured: true,
+    });
+    expect(result.internal.cliProxy).toEqual(result.view.cliProxy);
+    for (const text of [
+      JSON.stringify(result.view),
+      JSON.stringify(result.internal),
+      result.persisted,
+    ]) {
+      expect(text).not.toContain("proxy-api-secret");
+      expect(text).not.toContain("proxy-management-secret");
+    }
+    expect(result.persisted).not.toContain('"managementKey"');
+    expect(new TextDecoder().decode(result.stored ?? new Uint8Array())).toBe(
+      "proxy-management-secret",
+    );
+    expect(result.kept.cliProxy).toMatchObject({
+      enabled: false,
+      apiKeyConfigured: true,
+      managementKeyConfigured: true,
+    });
+    expect(result.cleared.cliProxy).toMatchObject({
+      apiKeyConfigured: false,
+      managementKeyConfigured: true,
+    });
+    expect(result.clearedApiSecret).toBeNull();
+    expect(result.keptManagementSecret).not.toBeNull();
+    expect(result.restarted.cliProxy).toMatchObject({
+      apiKeyConfigured: false,
+      managementKeyConfigured: true,
+    });
+  });
+
+  it.each(["ftp://proxy.local", "not a url", "javascript:alert(1)", "http://user:pw@host:1"])(
+    "rejects the CLI proxy address %s without storing keys",
+    async (baseUrl) => {
+      const result = await runWithSettings(
+        Effect.gen(function* () {
+          const service = yield* ServerSettingsService;
+          const secrets = yield* ServerSecretStore;
+          yield* service.start;
+          const outcome = yield* Effect.exit(
+            service.updateSettings({ cliProxy: { baseUrl, managementKey: "should-not-stick" } }),
+          );
+          const stored = yield* secrets.get(CLI_PROXY_MANAGEMENT_KEY_SECRET);
+          const settings = yield* service.getSettings;
+          return { outcome, stored, settings };
+        }),
+      );
+      expect(result.outcome._tag).toBe("Failure");
+      expect(result.stored).toBeNull();
+      expect(result.settings.cliProxy.baseUrl).toBe("http://127.0.0.1:8317");
+      expect(result.settings.cliProxy.managementKeyConfigured).toBe(false);
+    },
+  );
+
+  it("test layer flags CLI proxy keys without keeping them", async () => {
+    const view = await Effect.runPromise(
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsService;
+        return yield* service.updateSettingsView({
+          cliProxy: { enabled: true, managementKey: "memory-secret" },
+        });
+      }).pipe(Effect.provide(ServerSettingsService.layerTest())),
+    );
+    expect(view.cliProxy).toMatchObject({
+      enabled: true,
+      apiKeyConfigured: false,
+      managementKeyConfigured: true,
+    });
+    expect(JSON.stringify(view)).not.toContain("memory-secret");
+  });
+
+  it("resets a blank CLI proxy address to the default", async () => {
+    const settings = await runWithSettings(
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsService;
+        yield* service.start;
+        yield* service.updateSettings({ cliProxy: { baseUrl: "https://proxy.example.com" } });
+        return yield* service.updateSettings({ cliProxy: { baseUrl: "  " } });
+      }),
+    );
+    expect(settings.cliProxy.baseUrl).toBe("http://127.0.0.1:8317");
   });
 
   it.each([

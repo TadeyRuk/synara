@@ -3,6 +3,7 @@ import type {
   ProviderKind,
   ServerConfig,
   ServerConsumeCodexResetCreditInput,
+  ServerGetCliProxyUsageInput,
   ServerListProviderUsageInput,
   ServerProviderUsageSnapshot,
   ServerProviderStatus,
@@ -43,6 +44,7 @@ export const serverQueryKeys = {
     ["server", "providerUsage", provider ?? null, homePath ?? null] as const,
   providerUsageRoot: () => ["server", "providerUsage"] as const,
   allProviderUsage: () => ["server", "allProviderUsage"] as const,
+  cliProxyUsage: () => ["server", "cliProxyUsage"] as const,
   scopedProviderUsage: (scope: ProviderUsageScope) =>
     ["server", "allProviderUsage", scope] as const,
   profileStats: (utcOffsetMinutes: number) =>
@@ -688,5 +690,26 @@ export function serverAllProviderUsageQueryOptions(
       // Older remote hosts can ignore excludeProvider. Keep each rail cache scoped.
       return filterProviderUsageScope(data, scope);
     },
+  });
+}
+
+export async function fetchCliProxyUsage(input: ServerGetCliProxyUsageInput = {}) {
+  const api = ensureNativeApi();
+  return api.server.getCliProxyUsage(input);
+}
+
+// The CLI proxy's accounts and their usage. Only polled while the proxy is switched on in
+// Settings; the server caches its own reads, so the interval is cheap.
+export const CLI_PROXY_USAGE_REFETCH_INTERVAL_MS = 60_000;
+
+export function cliProxyUsageQueryOptions(input: { enabled?: boolean } = {}) {
+  return queryOptions({
+    queryKey: serverQueryKeys.cliProxyUsage(),
+    enabled: input.enabled ?? true,
+    staleTime: CLI_PROXY_USAGE_REFETCH_INTERVAL_MS,
+    refetchInterval: CLI_PROXY_USAGE_REFETCH_INTERVAL_MS,
+    refetchOnWindowFocus: false,
+    retry: false,
+    queryFn: () => fetchCliProxyUsage(),
   });
 }

@@ -430,6 +430,12 @@ describe("wsNativeApi", () => {
         autoResumeAfterUsageLimits: false,
         usageLimitRecoveryEpoch: 0,
         loadBalancer: { enabled: false, pools: [] },
+        cliProxy: {
+          enabled: false,
+          baseUrl: "http://127.0.0.1:8317",
+          apiKeyConfigured: false,
+          managementKeyConfigured: false,
+        },
         enableAssistantStreaming: true,
         enableProviderUpdateChecks: true,
         keepAwakeMode: "off",

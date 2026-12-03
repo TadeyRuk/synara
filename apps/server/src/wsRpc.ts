@@ -227,6 +227,7 @@ import { ProjectionStateIncompleteError } from "./persistence/Errors";
 import { ProjectionSnapshotQuery } from "./orchestration/Services/ProjectionSnapshotQuery";
 import { balanceDispatchCommand } from "./loadBalancer/balanceDispatchCommand";
 import { LoadBalancer } from "./loadBalancer/Services/LoadBalancer";
+import { CliProxyUsage } from "./cliProxy/Services/CliProxyUsage";
 import { shouldPublishThreadShellForEvent } from "./orchestration/threadShellEvents";
 import { ProviderDiscoveryService } from "./provider/Services/ProviderDiscoveryService";
 import { discoverSkillsCatalog, synaraSkillsDir } from "./provider/skillsCatalog";
@@ -613,6 +614,7 @@ const makeWsRpcHandlersLayer = () =>
       const agentGateway = Option.getOrUndefined(yield* Effect.serviceOption(AgentGateway));
       // Optional: without the balancer a new chat keeps the account the composer picked.
       const loadBalancer = Option.getOrUndefined(yield* Effect.serviceOption(LoadBalancer));
+      const cliProxyUsage = yield* CliProxyUsage;
       const serverSettings = yield* ServerSettingsService;
       const keepAwake = yield* KeepAwakeService;
       const terminalManager = yield* TerminalManager;
@@ -2888,6 +2890,8 @@ const makeWsRpcHandlersLayer = () =>
           rpcEffect(getProviderUsageSnapshot(input), "Failed to load provider usage"),
         [WS_METHODS.serverListProviderUsage]: (input) =>
           rpcEffect(listProviderUsage(input), "Failed to load provider usage"),
+        [WS_METHODS.serverGetCliProxyUsage]: (input) =>
+          rpcEffect(cliProxyUsage.get(input), "Failed to load CLI proxy usage"),
         [WS_METHODS.serverConsumeCodexResetCredit]: (input) =>
           rpcEffect(consumeCodexResetCreditEffect(input), "Failed to use Codex reset"),
         [WS_METHODS.serverGetDiagnostics]: () =>

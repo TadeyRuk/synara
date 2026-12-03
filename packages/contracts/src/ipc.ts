@@ -388,6 +388,8 @@ import type {
   ServerGetProviderUsageSnapshotResult,
   ServerListProviderUsageInput,
   ServerListProviderUsageResult,
+  ServerGetCliProxyUsageInput,
+  ServerGetCliProxyUsageResult,
   ServerGetSettingsResult,
   ServerListLocalServersResult,
   ServerListWorktreesResult,
@@ -1522,6 +1524,7 @@ export interface NativeApi {
     listProviderUsage: (
       input: ServerListProviderUsageInput,
     ) => Promise<ServerListProviderUsageResult>;
+    getCliProxyUsage: (input: ServerGetCliProxyUsageInput) => Promise<ServerGetCliProxyUsageResult>;
     consumeCodexResetCredit: (
       input: ServerConsumeCodexResetCreditInput,
     ) => Promise<ServerConsumeCodexResetCreditResult>;

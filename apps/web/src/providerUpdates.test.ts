@@ -58,6 +58,12 @@ function serverSettings(overrides: Partial<ServerSettings["providers"]> = {}): S
     autoResumeAfterUsageLimits: false,
     usageLimitRecoveryEpoch: 0,
     loadBalancer: { enabled: false, pools: [] },
+    cliProxy: {
+      enabled: false,
+      baseUrl: "http://127.0.0.1:8317",
+      apiKeyConfigured: false,
+      managementKeyConfigured: false,
+    },
     enableAssistantStreaming: false,
     enableProviderUpdateChecks: true,
     keepAwakeMode: "off",

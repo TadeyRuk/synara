@@ -81,6 +81,7 @@ import { ComposerPredictionServiceLive } from "./composerPrediction/Layers/Compo
 import { GitHubInboxServiceLive } from "./githubInbox/Layers/GitHubInboxService";
 import { ProviderHealthLive } from "./provider/Layers/ProviderHealth";
 import { LoadBalancerLive } from "./loadBalancer/Layers/LoadBalancer";
+import { CliProxyUsageLive } from "./cliProxy/Layers/CliProxyUsage";
 import { makeServerProviderLayer } from "./provider/runtimeLayer";
 import { RemoteSessionRegistryLive } from "./remoteSessions/sessionRegistry";
 import { HostConnectionRegistryLive } from "./hostConnections/registry";
@@ -112,6 +113,10 @@ export function makeServerRuntimeServicesLayer(
   const loadBalancerLayer = LoadBalancerLive.pipe(
     Layer.provideMerge(providerHealthLayer),
     Layer.provideMerge(serverSettingsLayer),
+  );
+  const cliProxyUsageLayer = CliProxyUsageLive.pipe(
+    Layer.provideMerge(serverSettingsLayer),
+    Layer.provide(ServerSecretStoreLive),
   );
   const checkpointStoreLayer = CheckpointStoreLive.pipe(Layer.provide(GitCoreLive));
 
@@ -354,6 +359,7 @@ export function makeServerRuntimeServicesLayer(
     mcpConnectorsLayer,
     providerHealthLayer,
     loadBalancerLayer,
+    cliProxyUsageLayer,
     ProjectPullRequestPinsLive,
     pullRequestServiceLayer,
     pullRequestAutoFixLayer,
