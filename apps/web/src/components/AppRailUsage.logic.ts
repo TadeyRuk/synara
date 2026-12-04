@@ -82,16 +82,23 @@ export function resolveRailUsageAccounts(
 }
 
 /** Next selection after an account is switched on or off. */
-export function toggleRailUsageAccount(
-  selected: ReadonlyArray<ProviderInstanceId>,
-  instanceId: ProviderInstanceId,
+export function toggleRailUsageAccount<Id extends string = ProviderInstanceId>(
+  selected: ReadonlyArray<Id>,
+  instanceId: Id,
   enabled: boolean,
-): ReadonlyArray<ProviderInstanceId> {
+): ReadonlyArray<Id> {
   const current = [...new Set(selected)];
   if (!enabled) {
     return current.filter((entry) => entry !== instanceId);
   }
   return current.includes(instanceId) ? current : [...current, instanceId];
+}
+
+/** What a ring track needs: the account window's label ("5h", "Weekly", …) and what is left. */
+export interface RailUsageRingRow {
+  readonly id: string;
+  readonly label: string;
+  readonly remainingPercent: number;
 }
 
 /**
@@ -100,11 +107,11 @@ export function toggleRailUsageAccount(
  * not report the chosen window shows its other account window, and one with neither keeps
  * its most constrained row, so a chosen provider never loses its ring.
  */
-export function selectRailUsageRows(
-  rows: ReadonlyArray<ProviderUsageDisplayRow>,
-  primaryRow: ProviderUsageDisplayRow | null,
+export function selectRailUsageRows<Row extends RailUsageRingRow = ProviderUsageDisplayRow>(
+  rows: ReadonlyArray<Row>,
+  primaryRow: Row | null,
   window: RailUsageWindow,
-): ReadonlyArray<ProviderUsageDisplayRow> {
+): ReadonlyArray<Row> {
   const weekly = rows.find((row) => row.label === "Weekly");
   const fiveHour = rows.find((row) => row.label === "5h");
   const preferred =

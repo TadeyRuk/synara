@@ -742,6 +742,7 @@
   "attention2": "{{value0}} {{value1}} attention",
   "toReview": "{{value0}} {{value1}} to review",
   "openUsageSettings": "{{value0}}. Open usage settings",
+  "openProxyUsageRing": "{{account}}, {{provider}} through your CLI proxy. Open settings",
   "cancelledSelectBrowserOptions": "Cancelled Select browser options",
   "cancelledUploadWorkspaceFiles": "Cancelled Upload workspace files",
   "computerTaskApprovalCancelled": "Computer task approval cancelled",

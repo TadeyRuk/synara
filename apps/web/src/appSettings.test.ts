@@ -1901,6 +1901,22 @@ describe("AppSettingsSchema", () => {
     expect(decoded.chatFontSizePx).toBe(17);
   });
 
+  it("persists CLI proxy rail rings, defaulting to null and dropping unprefixed ids", () => {
+    const codec = Schema.fromJsonString(AppSettingsSchema);
+    const decode = Schema.decodeSync(codec);
+    expect(decode("{}").railProxyAccountIds).toBeNull();
+    const decoded = decode(
+      JSON.stringify({
+        railProxyAccountIds: ["cliproxy:claude:a2", "claude_work", ""],
+        chatFontSizePx: 17,
+      }),
+    );
+    expect(decoded.railProxyAccountIds).toEqual(["cliproxy:claude:a2"]);
+    expect(decoded.chatFontSizePx).toBe(17);
+    const hidden = applyLocalAppSettingsPatch(decoded, { railProxyAccountIds: [] });
+    expect(decode(Schema.encodeSync(codec)(hidden)).railProxyAccountIds).toEqual([]);
+  });
+
   it("drops rail ids this build does not know and ignores the retired classic-sidebar keys", () => {
     const decode = Schema.decodeSync(Schema.fromJsonString(AppSettingsSchema));
     const decoded = decode(

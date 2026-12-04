@@ -362,6 +362,10 @@ const PersistedProviderInstanceIdList = persistedIdList(ProviderInstanceId, (val
   isProviderInstanceId(value) ? value : undefined,
 );
 
+const PersistedRailProxyAccountIdList = persistedIdList(Schema.String, (value) =>
+  value.startsWith("cliproxy:") ? value : undefined,
+);
+
 const PersistedHiddenModels = Schema.Array(
   Schema.Struct({
     provider: Schema.String,
@@ -523,6 +527,11 @@ export const AppSettingsSchema = Schema.Struct({
   // False until the old two-ring default has been replaced by the per-account default.
   railUsageUpgraded: Schema.Boolean.pipe(withDefaults(() => false)),
   railUsageWindow: RailUsageWindow.pipe(withDefaults(() => DEFAULT_RAIL_USAGE_WINDOW)),
+  // CLI proxy accounts with a rail ring, as `cliproxy:<provider>:<account id>`. Null shows
+  // the proxy's Claude accounts; an empty list explicitly hides every proxy ring.
+  railProxyAccountIds: Schema.NullOr(PersistedRailProxyAccountIdList).pipe(
+    withDefaults(() => null),
+  ),
   // Usage popovers (rail rings, chat header, branch toolbar) open on the limit rows only;
   // reset credits, credits, and token totals sit behind a "Details" toggle. The toggle
   // writes back here, so the last choice sticks; Settings → Usage exposes it too.

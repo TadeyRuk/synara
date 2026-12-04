@@ -1,4 +1,3 @@
-import { rateLimitWindowDisplayLabel } from "~/lib/rateLimits";
 // FILE: AppRailUsage.tsx
 // Purpose: Provider usage rings at the bottom of the app rail, above Help: the provider glyph inside a
 //          remaining-quota ring, a hover card with every limit, click opens Settings → Usage.
@@ -17,17 +16,21 @@ import {
 } from "~/lib/serverReactQuery";
 import { cn } from "~/lib/utils";
 
-import { appRailButtonClassName } from "./AppRail";
 import {
-  railUsageRingTone,
+  getRailProxyAccounts,
+  railProxySelection,
+  resolveRailProxyAccounts,
+} from "./AppRailProxyUsage.logic";
+import { AppRailProxyUsageRing } from "./AppRailProxyUsageRing";
+import {
   getRailUsageAccounts,
   railUsageSelection,
   resolveRailUsageAccounts,
   selectRailUsageRows,
   toggleRailUsageAccount,
   type RailUsageAccount,
-  type RailUsageRingTone,
 } from "./AppRailUsage.logic";
+import { AppRailUsageRingCard } from "./AppRailUsageRingCard";
 import { resolveEnvironmentProviderUsageSummary } from "./chat/environment/EnvironmentUsageSection.logic";
 import { ProviderAccountDot } from "./ProviderAccountMark";
 import { AppRailUsageOverview } from "./AppRailUsageOverview";
@@ -36,33 +39,19 @@ import { useCliProxy } from "./settings/cliProxy/useCliProxy";
 import { hasCliProxyAccounts } from "./settings/cliProxy/cliProxyUsage.logic";
 import { useProviderUsageMenuModel } from "./ProviderUsageMenuControl";
 import { ProviderUsagePanelContent } from "./ProviderUsagePanelContent";
-import {
-  SIDEBAR_HOVER_CARD_POPUP_PROPS,
-  SIDEBAR_HOVER_CARD_SURFACE_CLASS_NAME,
-  SIDEBAR_HOVER_CARD_TRIGGER_PROPS,
-} from "./sidebarHoverCardStyles";
 import { ComposerPickerMenuPopup } from "./chat/ComposerPickerMenuPopup";
 import { IconButton } from "./ui/icon-button";
-import { Menu, MenuCheckboxItem, MenuTrigger } from "./ui/menu";
+import {
+  Menu,
+  MenuCheckboxItem,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuSeparator,
+  MenuTrigger,
+} from "./ui/menu";
 import { PlusIcon } from "~/lib/icons";
-import { PreviewCard, PreviewCardPopup, PreviewCardTrigger } from "./ui/preview-card";
-import { StatusChip } from "./ui/status-chip";
+import { CliProxyProviderIcon } from "./settings/cliProxy/CliProxyProviderIcon";
 import { useTranslation } from "~/i18n";
-
-// Every ring uses the same scale, so its colour alone says how much is left.
-const RING_TONE_CLASS_NAME: Record<RailUsageRingTone, { stroke: string; dot: string }> = {
-  healthy: { stroke: "stroke-emerald-500", dot: "bg-emerald-500" },
-  fair: { stroke: "stroke-yellow-500", dot: "bg-yellow-500" },
-  low: { stroke: "stroke-orange-500", dot: "bg-orange-500" },
-  critical: { stroke: "stroke-red-500", dot: "bg-red-500" },
-};
-
-// Geometry in px inside the rail's 36px button. Two tracks take a larger box, thinner
-// strokes and a smaller glyph, so the tracks keep a 2.25px gap and the glyph clears the
-// inner one.
-const SINGLE_RING = { size: 28, stroke: 2.5, svgClassName: "size-7", iconClassName: "size-3.5" };
-const DOUBLE_RING = { size: 34, stroke: 2.25, svgClassName: "size-8.5", iconClassName: "size-3" };
-const RING_SPACING = 4.5;
 
 function AppRailUsageRing({
   account,
@@ -104,72 +93,13 @@ function AppRailUsageRing({
     },
     t,
   );
-  const rings = selectRailUsageRows(model.rows, model.primaryRow, window).map((row) => ({
-    row,
-    tone: RING_TONE_CLASS_NAME[railUsageRingTone(row.remainingPercent)],
-  }));
-  const ring = rings.length > 1 ? DOUBLE_RING : SINGLE_RING;
-  const outerRadius = (ring.size - ring.stroke) / 2;
-
   return (
-    <PreviewCard>
-      <PreviewCardTrigger
-        {...SIDEBAR_HOVER_CARD_TRIGGER_PROPS}
-        render={
-          <button
-            type="button"
-            aria-label={t("common:openUsageSettings", { value0: summary.ariaLabel })}
-            className={cn(
-              appRailButtonClassName(false),
-              "relative flex shrink-0 items-center justify-center",
-            )}
-            onClick={onOpenUsageSettings}
-          />
-        }
-      >
-        <svg
-          viewBox={`0 0 ${ring.size} ${ring.size}`}
-          className={cn("-rotate-90", ring.svgClassName)}
-          fill="none"
-          aria-hidden
-        >
-          {rings.length === 0 ? (
-            <circle
-              cx={ring.size / 2}
-              cy={ring.size / 2}
-              r={outerRadius}
-              strokeWidth={ring.stroke}
-              className="stroke-current opacity-15"
-            />
-          ) : null}
-          {rings.map(({ row, tone }, index) => (
-            <g key={row.id}>
-              <circle
-                cx={ring.size / 2}
-                cy={ring.size / 2}
-                r={outerRadius - index * RING_SPACING}
-                strokeWidth={ring.stroke}
-                className="stroke-current opacity-15"
-              />
-              {row.remainingPercent > 0 ? (
-                <circle
-                  cx={ring.size / 2}
-                  cy={ring.size / 2}
-                  r={outerRadius - index * RING_SPACING}
-                  strokeWidth={ring.stroke}
-                  strokeLinecap="round"
-                  pathLength={100}
-                  strokeDasharray={`${row.remainingPercent} 100`}
-                  className={cn(
-                    "transition-[stroke-dasharray] duration-500 motion-reduce:transition-none",
-                    tone.stroke,
-                  )}
-                />
-              ) : null}
-            </g>
-          ))}
-        </svg>
-        <span className={cn("absolute flex", ring.iconClassName)}>
+    <AppRailUsageRingCard
+      rows={selectRailUsageRows(model.rows, model.primaryRow, window)}
+      ariaLabel={t("common:openUsageSettings", { value0: summary.ariaLabel })}
+      onClick={onOpenUsageSettings}
+      glyph={
+        <>
           <ProviderIcon
             provider={provider}
             className={cn("size-full", unavailable && "opacity-50")}
@@ -179,46 +109,29 @@ function AppRailUsageRing({
             always={account.dotted}
             className="absolute -top-0.5 -right-1 size-1.5 ring-0"
           />
-        </span>
-      </PreviewCardTrigger>
-      <PreviewCardPopup
-        {...SIDEBAR_HOVER_CARD_POPUP_PROPS}
-        // The rings sit at the rail's foot, so the card grows upward from them.
-        align="end"
-        sideOffset={6}
-        className={SIDEBAR_HOVER_CARD_SURFACE_CLASS_NAME}
-      >
-        <div className="space-y-2 p-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="truncate text-ui font-medium text-foreground">{label}</span>
-            {snapshot?.planName ? (
-              <span className="shrink-0 text-ui-sm text-muted-foreground">{snapshot.planName}</span>
-            ) : null}
-          </div>
-          {rings.length > 1 ? (
-            <div className="flex items-center gap-3 text-muted-foreground">
-              {rings.map(({ row, tone }, index) => (
-                <StatusChip key={row.id} dotClassName={tone.dot}>
-                  {rateLimitWindowDisplayLabel(row.label, t)} ·{" "}
-                  {index === 0 ? t("common:outer") : t("common:inner")}
-                </StatusChip>
-              ))}
-            </div>
+        </>
+      }
+      header={
+        <div className="flex items-center justify-between gap-2">
+          <span className="truncate text-ui font-medium text-foreground">{label}</span>
+          {snapshot?.planName ? (
+            <span className="shrink-0 text-ui-sm text-muted-foreground">{snapshot.planName}</span>
           ) : null}
-          <ProviderUsagePanelContent
-            provider={provider}
-            rateLimits={model.rateLimits}
-            usageLines={model.usageLines}
-            notice={model.notice}
-            emptyMessage={model.emptyMessage}
-            isLoading={model.isLoading}
-            resetCredits={model.resetCredits}
-            resetCreditsSurface="popover"
-            showTitle={false}
-          />
         </div>
-      </PreviewCardPopup>
-    </PreviewCard>
+      }
+    >
+      <ProviderUsagePanelContent
+        provider={provider}
+        rateLimits={model.rateLimits}
+        usageLines={model.usageLines}
+        notice={model.notice}
+        emptyMessage={model.emptyMessage}
+        isLoading={model.isLoading}
+        resetCredits={model.resetCredits}
+        resetCreditsSurface="popover"
+        showTitle={false}
+      />
+    </AppRailUsageRingCard>
   );
 }
 
@@ -260,6 +173,11 @@ export function AppRailUsage({
   );
 
   const selected = railUsageSelection(settings.railUsageInstanceIds, available);
+  // The proxy's own accounts, so a login Synara reaches only through the proxy still gets a ring.
+  const proxyAvailable =
+    showOverview && cliProxy.usage ? getRailProxyAccounts(cliProxy.usage.providers) : [];
+  const proxySelected = railProxySelection(settings.railProxyAccountIds, proxyAvailable);
+  const proxyAccounts = resolveRailProxyAccounts(proxySelected, proxyAvailable);
 
   return (
     <div className="flex max-h-[45vh] shrink-0 flex-col items-center gap-1 overflow-x-hidden overflow-y-auto">
@@ -282,6 +200,14 @@ export function AppRailUsage({
               : otherUsage.isFetched
           }
           onOpenUsageSettings={onOpenUsageSettings}
+        />
+      ))}
+      {proxyAccounts.map((entry) => (
+        <AppRailProxyUsageRing
+          key={entry.key}
+          entry={entry}
+          window={settings.railUsageWindow}
+          onOpen={onOpenProxySettings ?? onOpenUsageSettings}
         />
       ))}
       {showOverview && cliProxy.usage ? (
@@ -330,6 +256,31 @@ export function AppRailUsage({
               </span>
             </MenuCheckboxItem>
           ))}
+          {proxyAvailable.length > 0 ? (
+            <>
+              <MenuSeparator />
+              <MenuGroup>
+                <MenuGroupLabel>{t("settings:cliProxy_title")}</MenuGroupLabel>
+                {proxyAvailable.map(({ key, group, account }) => (
+                  <MenuCheckboxItem
+                    key={key}
+                    checked={proxySelected.includes(key)}
+                    closeOnClick={false}
+                    onCheckedChange={(checked) =>
+                      updateSettings({
+                        railProxyAccountIds: toggleRailUsageAccount(proxySelected, key, checked),
+                      })
+                    }
+                  >
+                    <span className="flex items-center gap-2">
+                      <CliProxyProviderIcon group={group} className="size-3.5 shrink-0" />
+                      <span className="truncate">{account.label}</span>
+                    </span>
+                  </MenuCheckboxItem>
+                ))}
+              </MenuGroup>
+            </>
+          ) : null}
         </ComposerPickerMenuPopup>
       </Menu>
     </div>
