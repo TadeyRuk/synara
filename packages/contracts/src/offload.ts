@@ -22,6 +22,38 @@ export const OFFLOAD_TAILNET_AUTHORITY = "synara-tailnet";
 /** Sent as `hostId` to let the server pick the least loaded machine instead of a named one. */
 export const OFFLOAD_AUTO_HOST_ID = "auto";
 
+/** Refusal codes a receiving machine sends with HTTP 503; the sender then tries another machine. */
+export const OffloadRefusalCode = Schema.Literals([
+  "offload_full",
+  "offload_low_disk",
+  "offload_provider_missing",
+]);
+export type OffloadRefusalCode = typeof OffloadRefusalCode.Type;
+
+/** `GET /api/offload/capacity`: how much more work a machine takes. No project or chat data. */
+export const OffloadCapacity = Schema.Struct({
+  protocol: Schema.Number,
+  accepting: Schema.Boolean,
+  reason: Schema.NullOr(Schema.String),
+  running: Schema.Number,
+  maxRunning: Schema.Number,
+  cpu: Schema.Struct({ cores: Schema.Number, load1: Schema.Number }),
+  memory: Schema.Struct({ availableBytes: Schema.Number, totalBytes: Schema.Number }),
+  disk: Schema.Struct({ offloadFreeBytes: Schema.Number }),
+  providers: Schema.Struct({
+    claudeAgent: Schema.Literals(["ready", "missing"]),
+    codex: Schema.Literals(["ready", "missing"]),
+  }),
+});
+export type OffloadCapacity = typeof OffloadCapacity.Type;
+
+/** Why auto placement chose a machine, and why it passed over the others. */
+export const OffloadPlacement = Schema.Struct({
+  reason: Schema.String,
+  skipped: Schema.Array(Schema.Struct({ hostId: Schema.String, why: Schema.String })),
+});
+export type OffloadPlacement = typeof OffloadPlacement.Type;
+
 export const OffloadJob = Schema.Struct({
   id: OffloadId,
   hostId: TrimmedNonEmptyString,
@@ -34,6 +66,8 @@ export const OffloadJob = Schema.Struct({
   branch: Schema.NullOr(TrimmedNonEmptyString),
   /** The local chat this was sent from. */
   sourceThreadId: Schema.optional(Schema.String),
+  /** Set when the machine was chosen automatically. */
+  placement: Schema.optional(OffloadPlacement),
 });
 export type OffloadJob = typeof OffloadJob.Type;
 

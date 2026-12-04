@@ -11,7 +11,9 @@ import {
   CommandId,
   MessageId,
   OffloadChatAction,
+  type OffloadCapacity,
   OffloadReceiveMeta,
+  type OffloadRefusalCode,
   ProjectId,
   ThreadId,
 } from "@synara/contracts";
@@ -19,10 +21,22 @@ import { Effect, FileSystem, Layer, Option, Schema, Semaphore } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
 
 import { extractBearerToken } from "../agentGateway/bearerToken.ts";
+import {
+  type CapacityInputs,
+  countRunning,
+  describeCapacity,
+  OFFLOAD_MIN_FREE_BYTES,
+  pruneAccepted,
+  readFreeBytes,
+  readMachineStats,
+  refusal,
+  resolveMaxRunning,
+} from "./offloadCapacity.ts";
 import { describeChat, pendingApprovals, refuseAction, summarizeChat } from "./offloadChats.ts";
 import { ServerConfig } from "../config.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { ProviderHealth } from "../provider/Services/ProviderHealth.ts";
 import {
   exportResult,
   OFFLOAD_MAX_BUNDLE_BYTES,
@@ -30,12 +44,23 @@ import {
   unpackSnapshot,
 } from "./offloadGit.ts";
 
-const MIN_FREE_BYTES = 3 * 1024 ** 3;
 const MAX_META_BYTES = 512 * 1024;
 const MAX_BODY_BYTES = OFFLOAD_MAX_BUNDLE_BYTES + MAX_META_BYTES + 4;
 const slots = Effect.runSync(Semaphore.make(1));
 const actionSlots = Effect.runSync(Semaphore.make(1));
 const decodeMeta = Schema.decodeUnknownSync(OffloadReceiveMeta);
+/** Offloads accepted here whose turn may not show up as running yet: thread id to time. */
+const accepted = new Map<string, number>();
+
+/** A refusal the sender may retry on another machine (HTTP 503 with a code). */
+export class OffloadRefusal extends OffloadError {
+  constructor(
+    message: string,
+    readonly code: OffloadRefusalCode,
+  ) {
+    super(message);
+  }
+}
 
 const json = (body: unknown, status = 200) => HttpServerResponse.jsonUnsafe(body, { status });
 
@@ -73,8 +98,8 @@ async function receive(homeDir: string, body: Uint8Array) {
   const { meta, bundle } = decodeFrame(body);
   const root = await offloadRoot(homeDir);
   const disk = await statfs(root);
-  if (disk.bavail * disk.bsize < MIN_FREE_BYTES + bundle.byteLength * 4)
-    throw new OffloadError("Not enough free disk space.");
+  if (disk.bavail * disk.bsize < OFFLOAD_MIN_FREE_BYTES + bundle.byteLength * 4)
+    throw new OffloadRefusal("Not enough free disk space.", "offload_low_disk");
   const parent = path.join(root, meta.id);
   await mkdir(parent, { mode: 0o700 }).catch(() => {
     throw new OffloadError("This work was already received.");
@@ -104,10 +129,89 @@ async function findWorkspace(homeDir: string, id: string): Promise<string> {
 
 const failure = (cause: unknown) => {
   const error = cause instanceof OffloadError ? cause.message : "Offload failed on this machine.";
+  const response =
+    cause instanceof OffloadRefusal
+      ? json({ error, code: cause.code }, 503)
+      : json({ error }, cause instanceof OffloadError ? 409 : 500);
   return Effect.logWarning("offload request failed", { error: String(cause).slice(0, 500) }).pipe(
-    Effect.as(json({ error }, cause instanceof OffloadError ? 409 : 500)),
+    Effect.as(response),
   );
 };
+
+const providerReady = (
+  statuses: ReadonlyArray<{
+    provider?: string | undefined;
+    driver?: string | undefined;
+    available: boolean;
+    status: string;
+    authStatus: string;
+  }>,
+  kind: keyof OffloadCapacity["providers"],
+) =>
+  statuses.some(
+    (entry) =>
+      (entry.driver ?? entry.provider) === kind &&
+      entry.available &&
+      entry.status !== "error" &&
+      entry.authStatus !== "unauthenticated",
+  )
+    ? ("ready" as const)
+    : ("missing" as const);
+
+/** Everything the capacity answer and the admission check need, read fresh. */
+const capacityInputs = Effect.gen(function* () {
+  const config = yield* ServerConfig;
+  const query = yield* ProjectionSnapshotQuery;
+  const health = yield* ProviderHealth;
+  const snapshot = yield* query.getShellSnapshot();
+  const statuses = yield* health.getStatuses;
+  const now = Date.now();
+  pruneAccepted(accepted, now);
+  const chats = snapshot.threads
+    .filter((thread) => !thread.archivedAt)
+    .map((thread) => summarizeChat(thread, ""));
+  const { machine, offloadFreeBytes } = yield* attempt(async () => ({
+    machine: await readMachineStats(),
+    offloadFreeBytes: await readFreeBytes(await offloadRoot(config.homeDir)),
+  }));
+  return {
+    running: countRunning(chats, accepted, now),
+    maxRunning: resolveMaxRunning(process.env.SYNARA_OFFLOAD_MAX_RUNNING, machine),
+    machine,
+    offloadFreeBytes,
+    providers: {
+      claudeAgent: providerReady(statuses, "claudeAgent"),
+      codex: providerReady(statuses, "codex"),
+    },
+  } satisfies CapacityInputs;
+});
+
+const refuseIfFull = (inputs: CapacityInputs, provider?: keyof OffloadCapacity["providers"]) => {
+  const refused = refusal(inputs, provider);
+  return refused ? Effect.fail(new OffloadRefusal(refused.message, refused.code)) : Effect.void;
+};
+
+/** The thread an earlier receive of this id created, if any: makes retries safe. */
+const previouslyReceived = (stateDir: string, id: string) =>
+  attempt(() =>
+    readFile(path.join(stateDir, `offload-${id}`), "utf8").then(
+      (text) => text.trim() || null,
+      () => null,
+    ),
+  );
+
+const capacityRoute = HttpRouter.add(
+  "GET",
+  "/api/offload/capacity",
+  Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const secret = process.env.SYNARA_OFFLOAD_SECRET;
+    if (!secret) return json({ error: "Not Found" }, 404);
+    if (!offloadAuthorized(secret, request.headers.authorization))
+      return json({ error: "Unauthorized" }, 401);
+    return json(describeCapacity(yield* capacityInputs));
+  }).pipe(Effect.catch(failure)),
+);
 const attempt = <A>(run: () => Promise<A>) =>
   Effect.tryPromise({ try: run, catch: (cause) => cause });
 
@@ -124,12 +228,21 @@ const receiveRoute = HttpRouter.add(
     const engine = yield* OrchestrationEngineService;
     return yield* slots.withPermit(
       Effect.gen(function* () {
+        // Admission is checked under the permit, so two senders cannot both take the last slot.
+        const inputs = yield* capacityInputs;
+        yield* refuseIfFull(inputs);
         const buffer = yield* request.arrayBuffer.pipe(
           Effect.provideService(HttpServerRequest.MaxBodySize, FileSystem.Size(MAX_BODY_BYTES)),
         );
-        const { meta, dir, parent } = yield* attempt(() =>
-          receive(config.homeDir, new Uint8Array(buffer)),
-        );
+        const body = new Uint8Array(buffer);
+        const peek = yield* Effect.try({
+          try: () => decodeFrame(body).meta,
+          catch: (cause) => cause,
+        });
+        const earlier = yield* previouslyReceived(config.stateDir, peek.id);
+        if (earlier) return json({ threadId: earlier });
+        yield* refuseIfFull(inputs, peek.modelSelection.provider as "claudeAgent" | "codex");
+        const { meta, dir, parent } = yield* attempt(() => receive(config.homeDir, body));
         const projectId = ProjectId.makeUnsafe(randomUUID());
         const threadId = ThreadId.makeUnsafe(randomUUID());
         const commandId = () =>
@@ -193,6 +306,7 @@ const receiveRoute = HttpRouter.add(
           interactionMode: "default",
           createdAt,
         });
+        accepted.set(threadId, Date.now());
         return json({ threadId });
       }),
     );
@@ -359,6 +473,7 @@ const actRoute = HttpRouter.add(
 );
 
 export const offloadRouteLayer = Layer.mergeAll(
+  capacityRoute,
   receiveRoute,
   resultRoute,
   chatsRoute,
