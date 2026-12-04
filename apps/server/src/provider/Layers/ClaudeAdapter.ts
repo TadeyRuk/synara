@@ -152,6 +152,11 @@ import { ServerConfig } from "../../config.ts";
 import { buildFileAttachmentsPromptBlock } from "../attachmentProjection.ts";
 import { loadClaudeAgentSdk } from "../claudeAgentSdk.ts";
 import { withClaudeArtifactOptIn } from "../claudeProcessEnv.ts";
+import {
+  applyCliProxyModelPrefix,
+  readCliProxyModelPrefix,
+  stripCliProxyModelPrefix,
+} from "../cliProxyModelPrefix.ts";
 import { ClaudeRequestUsage } from "../claudeRequestUsage.ts";
 import {
   CLAUDE_CONTEXT_WINDOW_MAX_TOKENS,
@@ -481,7 +486,11 @@ interface ClaudeSessionContext {
   // unconditionally.
   firstTurnSpawnModeAuthoritative: boolean;
   lastInteractionMode: ProviderInteractionMode | undefined;
+  // Unprefixed catalog id; capability, context-window and cache lookups use it.
   currentApiModelId: string | undefined;
+  // CLIProxyAPI login prefix from the instance environment. Applied only where a
+  // model id is sent to Claude Code (spawn option and setModel).
+  readonly cliProxyModelPrefix: string | undefined;
   resumeSessionId: string | undefined;
   readonly pendingApprovals: Map<ApprovalRequestId, PendingApproval>;
   // Supervised-mode "Always allow this session": later canUseTool prompts
@@ -3866,7 +3875,10 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         if (reroutedFrom !== undefined) {
           const restoreExit = yield* Effect.exit(
             Effect.tryPromise({
-              try: () => context.query.setModel(reroutedFrom),
+              try: () =>
+                context.query.setModel(
+                  applyCliProxyModelPrefix(reroutedFrom, context.cliProxyModelPrefix),
+                ),
               catch: (cause) => toError(cause, "Failed to restore Claude model after reroute."),
             }),
           );
@@ -4227,6 +4239,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           firstTurnSpawnModeAuthoritative: false,
           lastInteractionMode: undefined,
           currentApiModelId: undefined,
+          cliProxyModelPrefix: context.cliProxyModelPrefix,
           resumeSessionId: undefined,
           pendingApprovals: new Map(),
           approvalsAlwaysAllowedForSession: false,
@@ -6026,7 +6039,20 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         // Safeguard reroute (e.g. Fable 5 refusal -> Opus fallback). Track the
         // fallback for the in-flight turn only; turn completion restores the
         // user-selected model so one refusal cannot pin later turns to Opus.
-        const refusalFallback = readClaudeModelRefusalFallback(message);
+        const rawRefusalFallback = readClaudeModelRefusalFallback(message);
+        // The CLI echoes the ids it sent, which carry the proxy prefix; keep
+        // session state on catalog ids so lookups and the restore stay correct.
+        const refusalFallback = rawRefusalFallback && {
+          ...rawRefusalFallback,
+          originalModel: stripCliProxyModelPrefix(
+            rawRefusalFallback.originalModel,
+            context.cliProxyModelPrefix,
+          ),
+          fallbackModel: stripCliProxyModelPrefix(
+            rawRefusalFallback.fallbackModel,
+            context.cliProxyModelPrefix,
+          ),
+        };
         if (refusalFallback) {
           context.rerouteOriginalApiModelId ??= refusalFallback.originalModel;
           context.currentApiModelId = refusalFallback.fallbackModel;
@@ -7800,6 +7826,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           requestedAutoCompactWindow,
         );
         const apiModelId = modelSelection ? resolveApiModelId(modelSelection) : undefined;
+        const cliProxyModelPrefix = readCliProxyModelPrefix(providerOptions?.environment);
         const effort =
           requestedEffort &&
           (hasEffortLevel(caps, requestedEffort) ||
@@ -7868,7 +7895,9 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         const queryOptions: ClaudeQueryOptions = {
           ...(input.cwd ? { cwd: input.cwd } : {}),
           // Model identity and the spawn-fixed compaction override are separate settings.
-          ...(apiModelId ? { model: apiModelId } : {}),
+          ...(apiModelId
+            ? { model: applyCliProxyModelPrefix(apiModelId, cliProxyModelPrefix) }
+            : {}),
           pathToClaudeCodeExecutable: providerOptions?.binaryPath ?? "claude",
           settingSources: [...CLAUDE_SETTING_SOURCES],
           systemPrompt: {
@@ -8075,6 +8104,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             firstTurnSpawnModeAuthoritative: true,
             lastInteractionMode: undefined,
             currentApiModelId: apiModelId,
+            cliProxyModelPrefix,
             // A generated id is only a launch option until Claude emits conversation output.
             resumeSessionId: existingResumeSessionId,
             pendingApprovals,
@@ -8455,7 +8485,10 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               });
             }
             yield* Effect.tryPromise({
-              try: () => context.query.setModel(apiModelId),
+              try: () =>
+                context.query.setModel(
+                  applyCliProxyModelPrefix(apiModelId, context.cliProxyModelPrefix),
+                ),
               catch: (cause) => toRequestError(input.threadId, "turn/setModel", cause),
             });
           }

@@ -1037,6 +1037,106 @@ describe("ClaudeAdapterLive", () => {
     },
   );
 
+  it.effect("prefixes every sent model id with the instance CLIProxyAPI prefix", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const reroutedFiber = yield* Stream.filter(
+        adapter.streamEvents,
+        (event) => event.type === "model.rerouted",
+      ).pipe(Stream.runHead, Effect.forkChild);
+      const providerOptions = {
+        claudeAgent: {
+          environment: {
+            ANTHROPIC_BASE_URL: "http://127.0.0.1:8317",
+            CLIPROXY_MODEL_PREFIX: " main ",
+          },
+        },
+      };
+      const session = yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: "claudeAgent",
+        runtimeMode: "full-access",
+        providerOptions,
+        modelSelection: { provider: "claudeAgent", model: "claude-fable-5" },
+      });
+
+      const options = harness.getLastCreateQueryInput()?.options;
+      assert.equal(options?.model, "main/claude-fable-5");
+      assert.ok(options?.env?.ANTHROPIC_DEFAULT_HAIKU_MODEL?.startsWith("main/"));
+      assert.ok(options?.env?.ANTHROPIC_SMALL_FAST_MODEL?.startsWith("main/"));
+
+      yield* adapter.sendTurn({
+        threadId: session.threadId,
+        input: "switch to Opus",
+        modelSelection: { provider: "claudeAgent", model: "claude-opus-4-8" },
+        attachments: [],
+      });
+      assert.deepEqual(harness.query.setModelCalls, ["main/claude-opus-4-8"]);
+
+      // The CLI echoes prefixed ids on a safeguard reroute; session state and
+      // the event keep catalog ids, and the restore is prefixed exactly once.
+      harness.query.emit({
+        type: "system",
+        subtype: "model_refusal_fallback",
+        content: "Rerouted.",
+        original_model: "main/claude-opus-4-8",
+        fallback_model: "main/claude-fable-5",
+        request_id: "fallback-request-prefix",
+        session_id: "sdk-session-prefix",
+        uuid: "fallback-prefix",
+      } as unknown as SDKMessage);
+      const rerouted = yield* Fiber.join(reroutedFiber);
+      assert.equal(rerouted._tag, "Some");
+      if (rerouted._tag === "Some" && rerouted.value.type === "model.rerouted") {
+        assert.equal(rerouted.value.payload.fromModel, "claude-opus-4-8");
+        assert.equal(rerouted.value.payload.toModel, "claude-fable-5");
+      }
+      const turnCompletedFiber = yield* Stream.filter(
+        adapter.streamEvents,
+        (event) => event.type === "turn.completed",
+      ).pipe(Stream.runHead, Effect.forkChild);
+      emitSuccessResult(harness.query, "sdk-session-prefix", "result-prefix");
+      yield* Fiber.join(turnCompletedFiber);
+      assert.deepEqual(harness.query.setModelCalls, [
+        "main/claude-opus-4-8",
+        "main/claude-opus-4-8",
+      ]);
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("sends unprefixed model ids without a valid CLIProxyAPI prefix", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const providerOptions = {
+        claudeAgent: { environment: { CLIPROXY_MODEL_PREFIX: "bad/prefix" } },
+      };
+      const session = yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: "claudeAgent",
+        runtimeMode: "full-access",
+        providerOptions,
+        modelSelection: { provider: "claudeAgent", model: "claude-fable-5" },
+      });
+      assert.equal(harness.getLastCreateQueryInput()?.options.model, "claude-fable-5");
+
+      yield* adapter.sendTurn({
+        threadId: session.threadId,
+        input: "switch to Opus",
+        modelSelection: { provider: "claudeAgent", model: "claude-opus-4-8" },
+        attachments: [],
+      });
+      assert.deepEqual(harness.query.setModelCalls, ["claude-opus-4-8"]);
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
   it.effect("injects the canonical Synara browser MCP into an Opus 4.8 session", () => {
     const gateway = makeGatewayCredentialsHarness();
     const harness = makeMultiQueryHarness({ gatewayCredentials: gateway.credentials });

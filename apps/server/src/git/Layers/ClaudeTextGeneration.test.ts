@@ -185,6 +185,52 @@ describe("ClaudeTextGenerationServiceLive", () => {
     ),
   );
 
+  it.effect("prefixes the Claude model with the instance CLIProxyAPI prefix", () =>
+    Effect.gen(function* () {
+      const textGeneration = yield* ClaudeTextGeneration;
+      yield* textGeneration.generateProjectDigest({
+        cwd: "/repo",
+        previousSummary: "Worker started",
+        activity: "thread-1 completed the account migration",
+        coverage: "1 thread",
+        pinnedFocus: "Account isolation",
+        modelSelection: {
+          provider: "claudeAgent",
+          instanceId: "claude-dev",
+          model: "claude-sonnet-4-5",
+        },
+        providerOptions: {
+          claudeAgent: {
+            environment: {
+              ANTHROPIC_BASE_URL: "http://127.0.0.1:8317",
+              CLIPROXY_MODEL_PREFIX: "dev",
+              ANTHROPIC_DEFAULT_HAIKU_MODEL: "custom-haiku",
+            },
+          },
+        },
+      });
+    }).pipe(
+      Effect.provide(ClaudeTextGenerationServiceLive),
+      Effect.provide(
+        mockSpawnerLayer((args, _command, env) => {
+          assert.strictEqual(args[args.indexOf("--model") + 1], "dev/claude-sonnet-4-5");
+          // An explicit instance value is kept; the legacy name is pinned to the login.
+          assert.strictEqual(env?.ANTHROPIC_DEFAULT_HAIKU_MODEL, "custom-haiku");
+          assert.ok(env?.ANTHROPIC_SMALL_FAST_MODEL?.startsWith("dev/"));
+          return {
+            stdout: JSON.stringify({
+              structured_output: { summary: "Done", focusItems: [] },
+            }),
+            stderr: "",
+            code: 0,
+          };
+        }),
+      ),
+      Effect.provide(ServerConfig.layerTest(process.cwd(), { prefix: "claude-prefix-test-" })),
+      Effect.provide(NodeServices.layer),
+    ),
+  );
+
   it.effect("uses the server home as the default Claude process home", () =>
     Effect.gen(function* () {
       const textGeneration = yield* ClaudeTextGeneration;

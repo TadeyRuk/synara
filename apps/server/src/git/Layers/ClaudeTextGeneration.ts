@@ -38,6 +38,10 @@ import { ServerConfig } from "../../config.ts";
 import { spawnProviderProcess } from "../../platform/effectProcessRuntime.ts";
 import { forceTeardownEffectProcessTree } from "../../platform/supervisedProcessTeardown.ts";
 import { buildClaudeInstanceProcessEnv } from "../../provider/claudeEnvironment.ts";
+import {
+  applyCliProxyModelPrefix,
+  readCliProxyModelPrefix,
+} from "../../provider/cliProxyModelPrefix.ts";
 
 const CLAUDE_TIMEOUT_MS = 180_000;
 const CLAUDE_SAFE_MODE_ENV_KEY = "CLAUDE_CODE_SAFE_MODE";
@@ -213,7 +217,10 @@ const makeClaudeTextGeneration = Effect.gen(function* () {
         "--json-schema",
         jsonSchema,
         "--model",
-        resolveApiModelId(modelSelection),
+        applyCliProxyModelPrefix(
+          resolveApiModelId(modelSelection),
+          readCliProxyModelPrefix(providerOptions?.claudeAgent?.environment),
+        ),
         ...(effort ? ["--effort", effort] : []),
         // Pure JSON generation over prompt text: no tools, so untrusted diff
         // or thread content cannot prompt-inject workspace reads or edits.

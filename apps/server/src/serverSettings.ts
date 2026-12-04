@@ -71,6 +71,7 @@ import {
   CLI_PROXY_MANAGEMENT_KEY_SECRET,
   normalizeCliProxyBaseUrl,
 } from "./cliProxy/settings.ts";
+import { setCliProxyClientCredential } from "./cliProxy/clientCredential.ts";
 
 export interface ServerSettingsShape {
   readonly start: Effect.Effect<void, ServerSettingsError>;
@@ -984,6 +985,27 @@ const makeServerSettings = Effect.gen(function* () {
       );
     });
 
+  // Shares the saved proxy API key with Claude accounts that point at the proxy (see
+  // cliProxy/clientCredential.ts). A secret-store failure only disables the reuse.
+  const refreshCliProxyClientCredential = (settings: ServerSettings) =>
+    Effect.gen(function* () {
+      if (!settings.cliProxy.enabled) {
+        setCliProxyClientCredential(null);
+        return;
+      }
+      const secret = yield* secretStore
+        .get(CLI_PROXY_API_KEY_SECRET)
+        .pipe(Effect.orElseSucceed(() => null));
+      setCliProxyClientCredential(
+        secret
+          ? {
+              baseUrl: settings.cliProxy.baseUrl,
+              apiKey: providerEnvironmentTextDecoder.decode(secret),
+            }
+          : null,
+      );
+    });
+
   // A CLI proxy key patch stores a non-empty value and removes the secret for "". The previous
   // value is snapshotted first so a failed update restores it.
   const replaceTrackedCliProxySecret = (
@@ -1421,6 +1443,7 @@ const makeServerSettings = Effect.gen(function* () {
       }
       yield* Ref.set(settingsRef, loaded.settings);
       yield* Ref.set(revisionRef, loaded.revision);
+      yield* refreshCliProxyClientCredential(loaded.settings);
       if (obsoleteSecretNames) {
         yield* runObsoleteSecretCleanup(obsoleteSecretNames);
       }
@@ -1511,6 +1534,7 @@ const makeServerSettings = Effect.gen(function* () {
         const { next, nextRevision, obsoleteSecretNames } = updateExit.value;
         yield* Ref.set(settingsRef, next);
         yield* Ref.set(revisionRef, nextRevision);
+        yield* refreshCliProxyClientCredential(next);
         yield* emitChange(next);
         yield* runObsoleteSecretCleanup(obsoleteSecretNames);
         return projectSettings(next);

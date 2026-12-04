@@ -9,9 +9,15 @@ import { homedir } from "node:os";
 import { defaultInstanceIdForDriver } from "@synara/contracts";
 
 import { expandProviderAccountHomePath } from "../providerAccountHomePath.ts";
+import { withCliProxyClientCredential } from "../cliProxy/clientCredential.ts";
+import { withCliProxySmallModelEnvironment } from "./cliProxyModelPrefix.ts";
 import { buildClaudeProcessEnv, isClaudeAccountIsolationEnvKey } from "./claudeProcessEnv.ts";
 
 const DEFAULT_CLAUDE_INSTANCE_ID = defaultInstanceIdForDriver("claudeAgent");
+// Background model for CLI-proxy-pinned accounts. The proxy only resolves full model ids
+// under a prefix (`dev/claude-haiku-4-5` is unknown, `dev/claude-haiku-5-5` is served), so
+// this must be a concrete current id rather than Synara's short `haiku` alias.
+const CLAUDE_DEFAULT_SMALL_MODEL_ID = "claude-haiku-5-5";
 const FALLBACK_CLAUDE_INSTANCE_SCOPE = "environment-only";
 const WINDOWS_PROFILE_ENV_KEYS = [
   "USERPROFILE",
@@ -181,13 +187,22 @@ export function buildClaudeInstanceProcessEnv(
       delete env.CLAUDE_CONFIG_DIR;
     }
   }
-  return buildClaudeProcessEnv({
-    env,
-    ...(effectiveHomePath
-      ? { homeDir: effectiveHomePath }
-      : options?.homeDir
-        ? { homeDir: options.homeDir }
-        : {}),
-    preserveDirectCredentialKeys: new Set(Object.keys(selectedEnvironment ?? {})),
-  });
+  // A CLIProxyAPI prefix routes the main model per request; keep Claude Code's
+  // background (small/fast) calls on the same proxy login.
+  // An account pointed at the CLI proxy without its own key reuses the proxy key from
+  // Settings → CLI Proxy; applied last so credential scrubbing cannot drop it.
+  const proxyEnv = withCliProxySmallModelEnvironment(
+    buildClaudeProcessEnv({
+      env,
+      ...(effectiveHomePath
+        ? { homeDir: effectiveHomePath }
+        : options?.homeDir
+          ? { homeDir: options.homeDir }
+          : {}),
+      preserveDirectCredentialKeys: new Set(Object.keys(selectedEnvironment ?? {})),
+    }),
+    selectedEnvironment,
+    CLAUDE_DEFAULT_SMALL_MODEL_ID,
+  );
+  return withCliProxyClientCredential(proxyEnv, selectedEnvironment);
 }
