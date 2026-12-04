@@ -2024,6 +2024,39 @@ describe("deriveWorkLogEntries", () => {
     ]);
   });
 
+  it("reads why the load balancer moved a chat, ignoring unknown reasons", () => {
+    const handoff = (id: string, reason: string) =>
+      makeActivity({
+        id,
+        kind: "provider.handoff",
+        summary: "Handed off from Claude (claude-sonnet-4-6) to Codex (gpt-5.4)",
+        tone: "info",
+        payload: {
+          sourceProvider: "claudeAgent",
+          sourceModel: "claude-sonnet-4-6",
+          targetProvider: "codex",
+          targetModel: "gpt-5.4",
+          reason,
+        },
+      });
+    const entries = deriveWorkLogEntries(
+      [
+        handoff("fallback", "load-balancer-fallback"),
+        handoff("account", "load-balancer-account"),
+        handoff("unknown", "something-else"),
+      ],
+      TurnId.makeUnsafe("turn-visible"),
+      { visibleTurnIds: new Set([TurnId.makeUnsafe("turn-visible")]) },
+    );
+    expect(
+      Object.fromEntries(entries.map((entry) => [entry.id, entry.providerHandoff?.reason])),
+    ).toEqual({
+      fallback: "load-balancer-fallback",
+      account: "load-balancer-account",
+      unknown: undefined,
+    });
+  });
+
   it("keeps native-history loss visible when the provider sent no recap", () => {
     const [entry] = deriveWorkLogEntries(
       [

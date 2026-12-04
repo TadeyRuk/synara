@@ -1657,6 +1657,13 @@ const ThreadUnarchiveCommand = Schema.Struct({
   threadId: ThreadId,
 });
 
+/** Why the server handed a thread to another account or provider on its own. */
+export const ThreadProviderHandoffReason = Schema.Literals([
+  "load-balancer-account",
+  "load-balancer-fallback",
+]);
+export type ThreadProviderHandoffReason = typeof ThreadProviderHandoffReason.Type;
+
 const ThreadMetaUpdateCommand = Schema.Struct({
   type: Schema.Literal("thread.meta.update"),
   commandId: CommandId,
@@ -1702,6 +1709,8 @@ const ThreadMetaUpdateCommand = Schema.Struct({
   // With `providerHandoff`: the user agreed to stop the source runtime's
   // background tasks. Without it, live background tasks refuse the handoff.
   providerHandoffStopsBackgroundTasks: Schema.optional(Schema.Boolean),
+  // With `providerHandoff`: why the server moved the thread, when the load balancer did it.
+  providerHandoffReason: Schema.optional(ThreadProviderHandoffReason),
 });
 
 /** Adds (or refreshes) an explicit PR link. Linking an already-linked PR is a no-op. */
@@ -2601,6 +2610,7 @@ export const ThreadUnarchivedPayload = Schema.Struct({
 export const ThreadProviderHandoff = Schema.Struct({
   sourceModelSelection: ModelSelection,
   stopBackgroundTasks: Schema.optional(Schema.Boolean),
+  reason: Schema.optional(ThreadProviderHandoffReason),
 });
 export type ThreadProviderHandoff = typeof ThreadProviderHandoff.Type;
 

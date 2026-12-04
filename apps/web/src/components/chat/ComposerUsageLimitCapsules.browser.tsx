@@ -1,6 +1,11 @@
 import "../../index.css";
 
-import { DEFAULT_SERVER_SETTINGS_VIEW, type ServerProviderUsageSnapshot } from "@synara/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS_VIEW,
+  type ModelSelection,
+  type ServerProviderStatus,
+  type ServerProviderUsageSnapshot,
+} from "@synara/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,7 +13,8 @@ import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import type { RateLimitStatus } from "~/lib/rateLimitStatus";
 import { serverQueryKeys } from "~/lib/serverReactQuery";
-import { makeUsageLimitRecovery } from "../../storeTestFixtures";
+import { makeThread, makeUsageLimitRecovery } from "../../storeTestFixtures";
+import type { Thread } from "../../types";
 import { makeQueuedTurn } from "../../composerDraftStoreTestFixtures";
 
 const harness = vi.hoisted(() => ({ supported: true, update: vi.fn() }));
@@ -37,6 +43,8 @@ interface SceneProps {
   onCancelRecovery?: () => void;
   onDismissWarning?: () => void;
   onChangeModel?: () => void;
+  thread?: Thread;
+  onContinueElsewhere?: (selection: ModelSelection) => Promise<boolean>;
 }
 
 /** Mirrors ChatView: the card opens per limit episode and collapses into the capsule row. */
@@ -48,6 +56,8 @@ function Scene({
   onCancelRecovery = () => undefined,
   onDismissWarning = () => undefined,
   onChangeModel,
+  thread,
+  onContinueElsewhere,
 }: SceneProps) {
   const inputs = { rateLimitStatus, recovery };
   const [collapsedKey, setCollapsedKey] = useState<string | null>(null);
@@ -73,6 +83,8 @@ function Scene({
           onCollapse={() => setCollapsedKey(key)}
           onCancelRecovery={onCancelRecovery}
           onChangeModel={onChangeModel}
+          thread={thread}
+          onContinueElsewhere={onContinueElsewhere}
         />
       ) : null}
     </ComposerColumnFrame>
@@ -84,11 +96,13 @@ function mount(
   props: SceneProps = {},
   settings = DEFAULT_SERVER_SETTINGS_VIEW,
   usage: ReadonlyArray<ServerProviderUsageSnapshot> = [],
+  providers: ReadonlyArray<ServerProviderStatus> = [],
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   clients.push(client);
   client.setQueryData(serverQueryKeys.settings(), settings);
   client.setQueryData(serverQueryKeys.allProviderUsage(), usage);
+  if (providers.length > 0) client.setQueryData(serverQueryKeys.config(), { providers });
   return render(
     <QueryClientProvider client={client}>
       <Scene {...props} />
@@ -244,6 +258,110 @@ describe("usage-limit card", () => {
     await screen.unmount();
     await mount({ rateLimitStatus: status, showWarning: false });
     await expect.element(page.getByTestId("composer-usage-limit-warning")).not.toBeInTheDocument();
+  });
+});
+
+describe("usage-limit destination chooser", () => {
+  const ready = (provider: "claudeAgent" | "codex"): ServerProviderStatus =>
+    ({
+      provider,
+      instanceId: provider,
+      driver: provider,
+      status: "ready",
+      available: true,
+      authStatus: "authenticated",
+      checkedAt: new Date().toISOString(),
+    }) as ServerProviderStatus;
+  const usage = (instanceId: "claudeAgent" | "codex", usedPercent: number) =>
+    ({
+      provider: instanceId,
+      instanceId,
+      updatedAt: new Date().toISOString(),
+      limits: [{ window: "5-hour", usedPercent, resetsAt: inOneHour() }],
+      usageLines: [],
+      source: "test",
+    }) as ServerProviderUsageSnapshot;
+  const poolSettings = (fallback: "provider" | "ask") => ({
+    ...DEFAULT_SERVER_SETTINGS_VIEW,
+    loadBalancer: {
+      enabled: true,
+      pools: [
+        {
+          id: "claudeAgent-1",
+          provider: "claudeAgent" as const,
+          instanceIds: ["claudeAgent"] as never,
+          strategy: "fill" as const,
+          capPercent: 85,
+          onLimit: "wait" as const,
+          fallback,
+          ...(fallback === "provider" ? { fallbackProvider: "codex" as const } : {}),
+        },
+      ],
+    },
+  });
+  const thread = () =>
+    makeThread({
+      modelSelection: { provider: "claudeAgent", model: "claude-sonnet-4-6" },
+    });
+
+  it("says every account is full and continues on the pool's fallback", async () => {
+    const onContinueElsewhere = vi.fn(async (_selection: ModelSelection) => true);
+    await mount(
+      { rateLimitStatus: limited(), thread: thread(), onContinueElsewhere },
+      poolSettings("provider"),
+      [usage("claudeAgent", 100), usage("codex", 12)],
+      [ready("claudeAgent"), ready("codex")],
+    );
+    await expect.element(card()).toHaveTextContent("Every Claude account is full");
+    const options = page.getByTestId("composer-usage-limit-options");
+    await expect.element(options).toHaveTextContent("Wait for the reset");
+    await expect.element(options).toHaveTextContent("Continue on Codex");
+    await expect.element(options).toHaveTextContent("Fallback");
+    const cta = page.getByTestId("composer-usage-limit-continue");
+    await expect.element(cta).toHaveTextContent("Continue on Codex");
+    await cta.click();
+    await vi.waitFor(() => expect(onContinueElsewhere).toHaveBeenCalledOnce());
+    expect(onContinueElsewhere.mock.calls[0]![0]).toMatchObject({
+      provider: "codex",
+      instanceId: "codex",
+    });
+  });
+
+  it("opens the picker for an ask pool and keeps waiting one click away", async () => {
+    const onContinueElsewhere = vi.fn(async (_selection: ModelSelection) => true);
+    await mount(
+      { rateLimitStatus: limited(), thread: thread(), onContinueElsewhere },
+      poolSettings("ask"),
+      [usage("claudeAgent", 100), usage("codex", 12)],
+      [ready("claudeAgent"), ready("codex")],
+    );
+    await expect.element(page.getByTestId("composer-usage-limit-picker")).toBeVisible();
+    await expect
+      .element(page.getByTestId("composer-usage-limit-picker"))
+      .toHaveTextContent("Synara hands the conversation over");
+    await page.getByRole("button", { name: /Wait for the reset/ }).click();
+    await expect
+      .element(page.getByRole("button", { name: /Wait for the reset/ }).last())
+      .toBeVisible();
+    await expect.element(page.getByTestId("composer-usage-limit-continue")).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Not now" }).click();
+    await expect.element(card()).not.toBeInTheDocument();
+    expect(onContinueElsewhere).not.toHaveBeenCalled();
+  });
+
+  it("keeps the plain card when there is nowhere else to go", async () => {
+    await mount(
+      {
+        rateLimitStatus: limited(),
+        thread: thread(),
+        onContinueElsewhere: vi.fn(async () => true),
+      },
+      DEFAULT_SERVER_SETTINGS_VIEW,
+      [usage("claudeAgent", 100)],
+      [ready("claudeAgent")],
+    );
+    await expect.element(card()).toHaveTextContent("Claude usage limit reached");
+    await expect.element(page.getByTestId("composer-usage-limit-options")).not.toBeInTheDocument();
   });
 });
 

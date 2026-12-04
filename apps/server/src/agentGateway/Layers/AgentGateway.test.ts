@@ -3434,6 +3434,8 @@ describe("AgentGateway", () => {
           return { ...selection, instanceId: "claude_work" } as typeof selection;
         }),
       pickReplacementInstance: () => Effect.succeed(null),
+      pickFallbackSelection: () => Effect.succeed(null),
+      reportLimited: () => Effect.void,
       findPool: () => Effect.succeed(null),
     };
     const { gatewayLayer, makeHarness } = makeHarnessLayer(baseThreads, [], { loadBalancer });
@@ -3457,6 +3459,41 @@ describe("AgentGateway", () => {
       }
     }).pipe(Effect.provide(gatewayLayer));
   });
+
+  for (const [label, fallbackModel, expectedProvider] of [
+    ["follows a pool fallback on another provider", "gpt-5.5", "codex"],
+    ["refuses a pool fallback whose model fails validation", "no-such-model", "grok"],
+  ] as const) {
+    it.effect(`${label} for an agent-created thread`, () => {
+      const loadBalancer: LoadBalancerShape = {
+        resolveInstanceForNewThread: () =>
+          Effect.succeed({ provider: "codex", instanceId: "codex", model: fallbackModel }),
+        pickReplacementInstance: () => Effect.succeed(null),
+        pickFallbackSelection: () => Effect.succeed(null),
+        reportLimited: () => Effect.void,
+        findPool: () => Effect.succeed(null),
+      };
+      const { gatewayLayer, makeHarness } = makeHarnessLayer(baseThreads, [], { loadBalancer });
+      return Effect.gen(function* () {
+        const harness = yield* makeHarness;
+        const response = yield* harness.callTool({
+          token: "token-parent",
+          name: "synara_create_thread",
+          args: { requestId: `create-${expectedProvider}`, prompt: "task", provider: "grok" },
+        });
+        assert.isFalse(isToolError(response.result), toolErrorText(response.result));
+        const create = harness.dispatched.find((command) => command.type === "thread.create")!;
+        assert.equal(create.type, "thread.create");
+        if (create.type === "thread.create") {
+          assert.equal(create.modelSelection.provider, expectedProvider);
+          assert.equal(
+            create.modelSelection.model,
+            expectedProvider === "codex" ? "gpt-5.5" : DEFAULT_MODEL_BY_PROVIDER.grok,
+          );
+        }
+      }).pipe(Effect.provide(gatewayLayer));
+    });
+  }
 
   it.effect("creates a standalone cross-provider thread and dispatches the initial turn", () => {
     const { gatewayLayer, makeHarness } = makeHarnessLayer(baseThreads);

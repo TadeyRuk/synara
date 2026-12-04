@@ -3727,6 +3727,8 @@ describe("ProviderCommandReactor", () => {
         targetProvider: "claudeAgent",
         targetModel: "claude-sonnet-4-6",
       });
+      // A handoff the user asked for carries no load balancer reason.
+      expect(handoffActivity?.payload).not.toHaveProperty("reason");
       expect((handoffActivity?.payload as { contextText: string }).contextText).toContain(
         "first turn on grok",
       );
@@ -4148,6 +4150,44 @@ describe("ProviderCommandReactor", () => {
       expect((await readHarnessThread(harness))?.modelSelection).toMatchObject({
         provider: "claudeAgent",
       });
+    });
+
+    it("records why the load balancer moved the thread and keeps the summary shape", async () => {
+      const harness = await createHarness({
+        threadModelSelection: { provider: "grok", model: "grok-code-fast-1" },
+      });
+      await runFirstGrokTurn(harness);
+
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.meta.update",
+          commandId: CommandId.makeUnsafe("cmd-handoff-to-claude"),
+          threadId,
+          modelSelection: { provider: "claudeAgent", model: "claude-sonnet-4-6" },
+          providerHandoff: true,
+          providerHandoffReason: "load-balancer-fallback",
+        }),
+      );
+
+      await waitFor(async () =>
+        Boolean(
+          (await readHarnessThread(harness))?.activities.some(
+            (activity) => activity.kind === "provider.handoff",
+          ),
+        ),
+      );
+      const activity = (await readHarnessThread(harness))?.activities.find(
+        (entry) => entry.kind === "provider.handoff",
+      );
+      expect(activity?.payload).toMatchObject({
+        sourceProvider: "grok",
+        targetProvider: "claudeAgent",
+        reason: "load-balancer-fallback",
+      });
+      // Mobile parses this summary; the reason never changes its shape.
+      expect(activity?.summary).toMatch(
+        /^Handed off from .+ \(grok-code-fast-1\) to .+ \(claude-sonnet-4-6\)$/,
+      );
     });
 
     it("rejects stopping background tasks outside a provider handoff", async () => {

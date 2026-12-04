@@ -3,7 +3,7 @@
 // Layer: Web chat presentation component
 // Exports: TimelineWorkEntryRow, EditedFileRowContent
 
-import type { ModelSelection, TurnId } from "@synara/contracts";
+import { PROVIDER_DISPLAY_NAMES, type ModelSelection, type TurnId } from "@synara/contracts";
 import { PROVIDER_DESCRIPTORS } from "@synara/shared/providerMetadata";
 import {
   createElement,
@@ -1292,6 +1292,18 @@ export function ProviderHandoffDetails(props: {
         <dd className="text-foreground/84">
           {providerModelLabel(info.targetModelSelection, info.targetFastModeNotice, t)}
         </dd>
+        {info.reason ? (
+          <>
+            <dt className="text-muted-foreground/56">{t("chat:handoffReason_label")}</dt>
+            <dd className="text-foreground/84" data-provider-handoff-reason={info.reason}>
+              {info.reason === "load-balancer-fallback"
+                ? t("chat:handoffReason_loadBalancerFallback", {
+                    provider: PROVIDER_DISPLAY_NAMES[info.sourceProvider],
+                  })
+                : t("chat:handoffReason_loadBalancerAccount")}
+            </dd>
+          </>
+        ) : null}
         {info.status === "failed" ? (
           <>
             <dt className="text-muted-foreground/56">{t("chat:providerUsage_error")}</dt>

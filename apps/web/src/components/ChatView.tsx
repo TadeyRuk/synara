@@ -4913,6 +4913,7 @@ export default function ChatView({
   const {
     onSubmitPlanFollowUp,
     onResumeTurn,
+    onContinueTurnElsewhere,
     onEditUserMessage,
     onResumeWorkflowRun,
     onImplementPlanInNewThread,
@@ -6640,6 +6641,8 @@ export default function ChatView({
                   onCollapse={() => setCollapsedUsageLimitCardKey(activeUsageLimitCardKey)}
                   onCancelRecovery={onInterruptFromStopControl}
                   onChangeModel={() => handleModelPickerOpenChange(true)}
+                  thread={activeThread}
+                  onContinueElsewhere={onContinueTurnElsewhere}
                 />
               </div>
             ) : null}

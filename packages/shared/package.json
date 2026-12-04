@@ -396,6 +396,10 @@
       "types": "./src/providerMetadata.ts",
       "import": "./src/providerMetadata.ts"
     },
+    "./loadBalancer": {
+      "types": "./src/loadBalancer.ts",
+      "import": "./src/loadBalancer.ts"
+    },
     "./providerInstances": {
       "types": "./src/providerInstances.ts",
       "import": "./src/providerInstances.ts"

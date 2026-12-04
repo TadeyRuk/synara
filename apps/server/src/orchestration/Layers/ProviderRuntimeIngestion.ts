@@ -892,7 +892,8 @@ const make = Effect.gen(function* () {
     return Array.from(exclusions.keys());
   };
   // Decides whether a turn that ended on a usage limit moves to another account of its load
-  // balancer pool. Null keeps today's behaviour (wait for the reset). Never fails.
+  // balancer pool, or, when no account is left and the pool falls back to a provider, to that
+  // fallback. Null keeps today's behaviour (wait for the reset). Never fails.
   const planUsageLimitSwitch = Effect.fnUntraced(function* (input: {
     readonly event: ProviderRuntimeEvent;
     readonly threadId: ThreadId;
@@ -940,27 +941,50 @@ const make = Effect.gen(function* () {
       threadId,
       source: "switch-on-limit",
     });
-    if (replacement === null) {
+    // Only a pool that switches on limit moves running chats to its fallback; "ask" leaves the
+    // choice to the person and "none" waits.
+    const fallback =
+      replacement === null && pool.fallback === "provider"
+        ? yield* loadBalancer.value.pickFallbackSelection(selection, excluded, {
+            threadId,
+            source: "switch-on-limit",
+          })
+        : null;
+    const target = replacement ?? fallback;
+    if (target === null) {
       yield* Effect.logInfo("usage-limit switch: no other account, waiting for the reset", {
         ...logContext,
         pool: pool.id,
         excluded,
-        reason: "no usable replacement account",
+        reason:
+          pool.fallback === "provider"
+            ? "no usable replacement account and the fallback is unavailable"
+            : "no usable replacement account",
       });
       return null;
     }
-    const to = resolveModelSelectionInstanceId(replacement);
+    const kind: "account" | "fallback" = replacement !== null ? "account" : "fallback";
+    const to = resolveModelSelectionInstanceId(target);
     // The target is excluded too, so a switch that cannot start (the thread falls back to the
     // source account) can never bounce between the same two accounts.
     excludeForUsageLimitSwitch(threadId, to, nowMs + USAGE_LIMIT_SWITCH_ATTEMPT_MS);
-    yield* Effect.logInfo("usage-limit switch: moving the thread to another account", {
-      ...logContext,
-      pool: pool.id,
-      to,
-      excluded,
-      reason: "account hit its usage limit and the pool switches on limit",
-    });
-    return { poolId: pool.id, from: limitedInstanceId, to, replacement };
+    yield* Effect.logInfo(
+      kind === "account"
+        ? "usage-limit switch: moving the thread to another account"
+        : "usage-limit switch: moving the thread to the pool's fallback",
+      {
+        ...logContext,
+        pool: pool.id,
+        to,
+        ...(kind === "fallback" ? { provider: target.provider, model: target.model } : {}),
+        excluded,
+        reason:
+          kind === "account"
+            ? "account hit its usage limit and the pool switches on limit"
+            : "every pool account is limited and the pool falls back to another provider",
+      },
+    );
+    return { kind, poolId: pool.id, from: limitedInstanceId, to, replacement: target };
   });
   type UsageLimitSwitchPlan = NonNullable<
     Effect.Success<ReturnType<typeof planUsageLimitSwitch>>
@@ -1037,6 +1061,8 @@ const make = Effect.gen(function* () {
         threadId,
         modelSelection: plan.replacement,
         providerHandoff: true,
+        providerHandoffReason:
+          plan.kind === "fallback" ? "load-balancer-fallback" : "load-balancer-account",
       })
       .pipe(
         Effect.as(true),
@@ -3371,6 +3397,25 @@ const make = Effect.gen(function* () {
           // A pool that switches on limit moves the thread to another account and resumes it at
           // once. Switching is an explicit per-pool opt-in, so it does not depend on
           // `autoResumeAfterUsageLimits`: that setting only governs waiting for a reset.
+          const liveUsageLimit =
+            event.type === "turn.completed" &&
+            event.payload.state === "failed" &&
+            // A replayed historical failure must not move a thread or mark an account now.
+            event.createdAt >= recoveryLiveAfter
+              ? event.payload.usageLimit
+              : undefined;
+          // Every live limit marks its account as limited for the load balancer first, whatever
+          // the thread does next: accounts whose usage Synara cannot read (a CLI proxy account)
+          // are otherwise picked again for new work.
+          if (liveUsageLimit !== undefined && Option.isSome(loadBalancer)) {
+            yield* loadBalancer.value.reportLimited(
+              event.providerInstanceId ??
+                thread.session?.providerInstanceId ??
+                readModelSelectionProviderInstanceId(thread.modelSelection) ??
+                event.provider,
+              liveUsageLimit.resetAt,
+            );
+          }
           if (
             event.type === "turn.completed" &&
             event.payload.state === "failed" &&

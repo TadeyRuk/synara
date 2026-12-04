@@ -664,17 +664,16 @@ function normalizeSettings(
     preserveRedactedProviderInstanceEnvironment(current, cliProxyPatch.patch),
   );
   const patched = applyServerSettingsPatch(current, preservedPatch);
-  const next =
-    patched.loadBalancer.pools.length === 0
-      ? patched
-      : {
-          ...patched,
-          // Pools never mix providers or repeat an account; fix that here so every writer agrees.
-          loadBalancer: normalizeLoadBalancerSettings(
-            patched.loadBalancer,
-            providerOfInstance(patched),
-          ),
-        };
+  const next = {
+    ...patched,
+    // Pools never mix providers or repeat an account, and an older client must not wipe pool
+    // fields it does not know; fix that here so every writer agrees.
+    loadBalancer: normalizeLoadBalancerSettings(
+      patched.loadBalancer,
+      current.loadBalancer,
+      providerOfInstance(patched),
+    ),
+  };
   return Schema.decodeUnknownEffect(ServerSettings)({
     ...next,
     usageLimitRecoveryEpoch:

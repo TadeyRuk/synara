@@ -4,18 +4,26 @@ import type {
   ProviderKind,
   ServerProviderStatus,
   ServerProviderUsageSnapshot,
+  ServerSettings,
 } from "@synara/contracts";
 import {
   resolveModelSelectionInstanceId,
   deriveProviderInstances,
 } from "@synara/shared/providerInstances";
+import {
+  LOAD_BALANCER_LIMITED_PERCENT,
+  resolvePoolFallbackActive,
+  selectPoolInstance,
+  tightestUsedPercent,
+  type PoolInstanceSelection,
+} from "@synara/shared/loadBalancer";
+import { getDefaultModel } from "@synara/shared/model";
 import { Cause, Effect, Layer } from "effect";
 
 import { ServerConfig } from "../../config.ts";
 import { ProviderHealth } from "../../provider/Services/ProviderHealth.ts";
 import { listProviderUsage } from "../../providerUsage/index.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
-import { selectPoolInstance, tightestUsedPercent } from "../selectPoolInstance.ts";
 import {
   LoadBalancer,
   type LoadBalancerContext,
@@ -25,6 +33,9 @@ import {
 /** A new thread must not wait long on a cold usage read; past this the original account is kept. */
 export const LOAD_BALANCER_USAGE_TIMEOUT = "3 seconds";
 
+/** How long a reported limit counts when the provider did not say when it resets. */
+export const LOAD_BALANCER_UNKNOWN_RESET_MS = 60 * 60 * 1000;
+
 export interface LoadBalancerOptions {
   /**
    * Reads usage snapshots for one provider. Must serve cached data (never force a refresh); the
@@ -33,6 +44,16 @@ export interface LoadBalancerOptions {
   readonly readUsage: (
     provider: ProviderKind,
   ) => Effect.Effect<ReadonlyArray<ServerProviderUsageSnapshot>, unknown>;
+  /** Wall clock for reported limits; tests pin it. */
+  readonly nowMs?: () => number;
+}
+
+/** The pool's pick, or "blind" when usage could not be read (the caller keeps its account). */
+type PoolPick = PoolInstanceSelection | null | "blind";
+
+interface FallbackTarget {
+  readonly selection: ModelSelection;
+  readonly reason: string;
 }
 
 function isUsableStatus(status: ServerProviderStatus | undefined): boolean {
@@ -71,14 +92,24 @@ export const makeLoadBalancer = (options: LoadBalancerOptions) =>
         ),
       );
 
-    const readUsageByInstanceId = (pool: LoadBalancerPool) =>
-      options.readUsage(pool.provider).pipe(
+    const nowMs = options.nowMs ?? Date.now;
+
+    const withInstance = (selection: ModelSelection, instanceId: string): ModelSelection =>
+      ({ ...selection, instanceId }) as ModelSelection;
+    // Accounts that reported a usage limit, with the time the limit lapses. In memory on purpose:
+    // it only bridges the gap until usage snapshots catch up (or forever for accounts whose usage
+    // Synara cannot read), and a restart at worst allows one more attempt on a limited account.
+    const limitedUntilByInstanceId = new Map<string, number>();
+
+    const readUsageByInstanceId = (provider: ProviderKind, logContext: Record<string, unknown>) =>
+      options.readUsage(provider).pipe(
         Effect.timeout(LOAD_BALANCER_USAGE_TIMEOUT),
         Effect.catchCause((cause) =>
           Cause.hasInterrupts(cause)
             ? Effect.failCause(cause as Cause.Cause<never>)
             : Effect.logWarning("load balancer: usage unavailable", {
-                pool: pool.id,
+                ...logContext,
+                provider,
                 cause: Cause.pretty(cause),
               }).pipe(Effect.as(null)),
         ),
@@ -87,46 +118,115 @@ export const makeLoadBalancer = (options: LoadBalancerOptions) =>
           if (snapshots === null) return null;
           const usage = new Map<string, number>();
           for (const snapshot of snapshots) {
-            if (snapshot.provider !== pool.provider || snapshot.instanceId === undefined) continue;
+            if (snapshot.provider !== provider || snapshot.instanceId === undefined) continue;
             if ((snapshot.status ?? "ok") !== "ok") continue;
             const percent = tightestUsedPercent(snapshot.limits);
             if (percent !== undefined) usage.set(snapshot.instanceId, percent);
+          }
+          // A reported limit wins over a snapshot that has not caught up yet.
+          const now = nowMs();
+          for (const [instanceId, untilMs] of limitedUntilByInstanceId) {
+            if (untilMs <= now) limitedUntilByInstanceId.delete(instanceId);
+            else usage.set(instanceId, LOAD_BALANCER_LIMITED_PERCENT);
           }
           return usage;
         }),
       );
 
+    // Enabled, installed, signed-in accounts of one provider.
+    const readAvailableInstanceIds = (provider: ProviderKind, settings: ServerSettings) =>
+      providerHealth.getStatuses.pipe(
+        Effect.map((statuses) => {
+          const statusByInstanceId = new Map<string, ServerProviderStatus>();
+          for (const status of statuses) {
+            if (status.driver === provider) {
+              statusByInstanceId.set(status.instanceId ?? status.provider, status);
+            }
+          }
+          return deriveProviderInstances(settings)
+            .filter(
+              (instance) =>
+                instance.driver === provider &&
+                instance.enabled &&
+                isUsableStatus(statusByInstanceId.get(instance.instanceId)),
+            )
+            .map((instance) => instance.instanceId as string);
+        }),
+      );
+
     const pickForPool = (
       pool: LoadBalancerPool,
-      settings: Parameters<typeof deriveProviderInstances>[0],
+      settings: ServerSettings,
       excludeInstanceIds: ReadonlyArray<string>,
-    ) =>
+    ): Effect.Effect<PoolPick> =>
       Effect.gen(function* () {
-        const [statuses, usageByInstanceId] = yield* Effect.all([
-          providerHealth.getStatuses,
-          readUsageByInstanceId(pool),
+        const [availableInstanceIds, usageByInstanceId] = yield* Effect.all([
+          readAvailableInstanceIds(pool.provider, settings),
+          readUsageByInstanceId(pool.provider, { pool: pool.id }),
         ]);
-        const statusByInstanceId = new Map<string, ServerProviderStatus>();
-        for (const status of statuses) {
-          if (status.driver === pool.provider) {
-            statusByInstanceId.set(status.instanceId ?? status.provider, status);
-          }
-        }
-        const availableInstanceIds = deriveProviderInstances(settings)
-          .filter(
-            (instance) =>
-              instance.driver === pool.provider &&
-              instance.enabled &&
-              isUsableStatus(statusByInstanceId.get(instance.instanceId)),
-          )
-          .map((instance) => instance.instanceId as string);
-        if (usageByInstanceId === null) return null;
+        if (usageByInstanceId === null) return "blind" as const;
         return selectPoolInstance({
           pool,
           usageByInstanceId,
           availableInstanceIds,
           excludeInstanceIds,
         });
+      });
+
+    /**
+     * The selection a pool's work goes to on its fallback provider, or null with no usable
+     * fallback. The fallback account is the pool's chosen one, else the provider's default
+     * account; when that account is in a pool of its own, that pool picks among its accounts.
+     */
+    const resolveFallbackTarget = (
+      pool: LoadBalancerPool,
+      settings: ServerSettings,
+      excludeInstanceIds: ReadonlyArray<string>,
+    ): Effect.Effect<FallbackTarget | null> =>
+      Effect.gen(function* () {
+        const provider = pool.fallbackProvider;
+        if (pool.fallback !== "provider" || provider === undefined || provider === pool.provider) {
+          return null;
+        }
+        const configured: string = pool.fallbackInstanceId ?? provider;
+        const fallbackPool = settings.loadBalancer.pools.find(
+          (candidate) =>
+            candidate.provider === provider && candidate.instanceIds.includes(configured),
+        );
+        let instanceId: string;
+        let reason: string;
+        if (fallbackPool !== undefined) {
+          const pick = yield* pickForPool(fallbackPool, settings, excludeInstanceIds);
+          if (pick === "blind" || pick === null) return null;
+          instanceId = pick.instanceId;
+          reason = `fallback pool ${fallbackPool.id}: ${pick.reason}`;
+        } else {
+          if (excludeInstanceIds.includes(configured)) return null;
+          const [availableInstanceIds, usageByInstanceId] = yield* Effect.all([
+            readAvailableInstanceIds(provider, settings),
+            readUsageByInstanceId(provider, { pool: pool.id, fallback: configured }),
+          ]);
+          if (usageByInstanceId === null || !availableInstanceIds.includes(configured)) return null;
+          const usage = usageByInstanceId.get(configured);
+          if (usage !== undefined && usage >= LOAD_BALANCER_LIMITED_PERCENT) return null;
+          instanceId = configured;
+          reason =
+            usage === undefined
+              ? "fallback account (usage unknown)"
+              : `fallback account (${Math.round(usage)}%)`;
+        }
+        // The account's last new-chat model, else the provider's default model.
+        const remembered = settings.newThreadDefaults.modelSelectionByProvider;
+        const stored = remembered[instanceId] ?? remembered[configured];
+        if (stored !== undefined && stored.provider === provider) {
+          return { selection: withInstance(stored, instanceId), reason };
+        }
+        const model = getDefaultModel(provider);
+        if (model === null) return null;
+        return {
+          selection: { provider, instanceId, model } as ModelSelection,
+          reason,
+        };
       });
 
     // The balancer must never fail or stall a thread: on any error keep the original selection.
@@ -148,9 +248,6 @@ export const makeLoadBalancer = (options: LoadBalancerOptions) =>
         ),
       );
 
-    const withInstance = (selection: ModelSelection, instanceId: string): ModelSelection =>
-      ({ ...selection, instanceId }) as ModelSelection;
-
     const resolveInstanceForNewThread: LoadBalancerShape["resolveInstanceForNewThread"] = (
       selection,
       context,
@@ -161,13 +258,35 @@ export const makeLoadBalancer = (options: LoadBalancerOptions) =>
           if (!pool) return selection;
           const from = resolveModelSelectionInstanceId(selection);
           const pick = yield* pickForPool(pool, settings, []);
-          if (!pick) {
-            yield* Effect.logInfo("load balancer: no usable account, keeping the original", {
-              threadId: context?.threadId,
-              source: context?.source,
-              pool: pool.id,
-              from,
+          const logContext = {
+            threadId: context?.threadId,
+            source: context?.source,
+            pool: pool.id,
+            from,
+          };
+          if (pick === "blind") return selection;
+          if (resolvePoolFallbackActive(pool, pick)) {
+            const fallback = yield* resolveFallbackTarget(pool, settings, []);
+            if (fallback !== null) {
+              yield* Effect.logInfo("load balancer: moved new thread to the pool's fallback", {
+                ...logContext,
+                to: resolveModelSelectionInstanceId(fallback.selection),
+                provider: fallback.selection.provider,
+                model: fallback.selection.model,
+                reason: `${pick === null ? "no usable account" : "every account over its cap"}; ${fallback.reason}`,
+              });
+              return fallback.selection;
+            }
+            yield* Effect.logInfo("load balancer: fallback unavailable, staying on the pool", {
+              ...logContext,
+              fallbackProvider: pool.fallbackProvider,
             });
+          }
+          if (!pick) {
+            yield* Effect.logInfo(
+              "load balancer: no usable account, keeping the original",
+              logContext,
+            );
             return selection;
           }
           yield* Effect.logInfo(
@@ -175,11 +294,8 @@ export const makeLoadBalancer = (options: LoadBalancerOptions) =>
               ? "load balancer: kept account"
               : "load balancer: moved new thread to another account",
             {
-              threadId: context?.threadId,
-              source: context?.source,
-              pool: pool.id,
+              ...logContext,
               strategy: pool.strategy,
-              from,
               to: pick.instanceId,
               reason: pick.reason,
             },
@@ -201,7 +317,8 @@ export const makeLoadBalancer = (options: LoadBalancerOptions) =>
           const { settings, pool } = yield* readEnabledPool(selection);
           if (!pool) return null;
           const from = resolveModelSelectionInstanceId(selection);
-          const pick = yield* pickForPool(pool, settings, [...excludeInstanceIds, from]);
+          const result = yield* pickForPool(pool, settings, [...excludeInstanceIds, from]);
+          const pick = result === "blind" ? null : result;
           yield* Effect.logInfo(
             pick
               ? "load balancer: picked a replacement account"
@@ -222,6 +339,65 @@ export const makeLoadBalancer = (options: LoadBalancerOptions) =>
         context,
       );
 
+    const pickFallbackSelection: LoadBalancerShape["pickFallbackSelection"] = (
+      selection,
+      excludeInstanceIds,
+      context,
+    ) =>
+      orKeepOriginal(
+        Effect.gen(function* () {
+          const { settings, pool } = yield* readEnabledPool(selection);
+          if (!pool || pool.fallback !== "provider") return null;
+          const from = resolveModelSelectionInstanceId(selection);
+          const fallback = yield* resolveFallbackTarget(pool, settings, [
+            ...excludeInstanceIds,
+            from,
+          ]);
+          yield* Effect.logInfo(
+            fallback
+              ? "load balancer: picked the pool's fallback"
+              : "load balancer: the pool's fallback is unavailable",
+            {
+              threadId: context?.threadId,
+              source: context?.source,
+              pool: pool.id,
+              from,
+              fallbackProvider: pool.fallbackProvider,
+              ...(fallback
+                ? {
+                    to: resolveModelSelectionInstanceId(fallback.selection),
+                    model: fallback.selection.model,
+                    reason: fallback.reason,
+                  }
+                : {}),
+            },
+          );
+          return fallback?.selection ?? null;
+        }),
+        null,
+        "choosing the pool's fallback",
+        context,
+      );
+
+    const reportLimited: LoadBalancerShape["reportLimited"] = (instanceId, resetAt) =>
+      Effect.gen(function* () {
+        const now = nowMs();
+        const resetMs = resetAt === null ? Number.NaN : Date.parse(resetAt);
+        const untilMs =
+          Number.isFinite(resetMs) && resetMs > now
+            ? resetMs
+            : Math.max(
+                limitedUntilByInstanceId.get(instanceId) ?? 0,
+                now + LOAD_BALANCER_UNKNOWN_RESET_MS,
+              );
+        limitedUntilByInstanceId.set(instanceId, untilMs);
+        yield* Effect.logInfo("load balancer: account reported a usage limit", {
+          instanceId,
+          until: new Date(untilMs).toISOString(),
+          resetKnown: Number.isFinite(resetMs) && resetMs > now,
+        });
+      });
+
     const findPool: LoadBalancerShape["findPool"] = (selection) =>
       readEnabledPool(selection).pipe(
         Effect.map(({ pool }) => pool),
@@ -235,6 +411,8 @@ export const makeLoadBalancer = (options: LoadBalancerOptions) =>
     return {
       resolveInstanceForNewThread,
       pickReplacementInstance,
+      pickFallbackSelection,
+      reportLimited,
       findPool,
     } satisfies LoadBalancerShape;
   });

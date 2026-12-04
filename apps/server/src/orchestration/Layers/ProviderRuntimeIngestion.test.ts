@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type {
+  ModelSelection,
   OrchestrationCommand,
   OrchestrationEvent,
   OrchestrationReadModel,
@@ -207,13 +208,17 @@ function createProviderServiceHarness(options?: { readonly persistedStream?: boo
 }
 
 type SwitchTestPool = NonNullable<Effect.Success<ReturnType<LoadBalancerShape["findPool"]>>>;
-const switchTestPool = (onLimit: "wait" | "switch"): SwitchTestPool => ({
+const switchTestPool = (
+  onLimit: "wait" | "switch",
+  fallback?: SwitchTestPool["fallback"],
+): SwitchTestPool => ({
   id: "pool-1",
   provider: "codex",
   instanceIds: ["codex", "codex-2", "codex-3"],
   strategy: "fill",
   capPercent: 90,
   onLimit,
+  ...(fallback !== undefined ? { fallback, fallbackProvider: "claudeAgent" as const } : {}),
 });
 const manualResumeEvents = (events: ReadonlyArray<OrchestrationEvent>) =>
   events.filter(
@@ -931,11 +936,27 @@ describe("ProviderRuntimeIngestion", () => {
       function fakeBalancer(options: {
         readonly pool: SwitchTestPool | null;
         readonly candidates: ReadonlyArray<string>;
+        readonly fallback?: ModelSelection | "same-account";
       }) {
         const picks: Array<{ from: string; excluded: ReadonlyArray<string> }> = [];
+        const fallbackPicks: Array<{ from: string; excluded: ReadonlyArray<string> }> = [];
+        const limited: Array<{ instanceId: string; resetAt: string | null }> = [];
         const shape: LoadBalancerShape = {
           resolveInstanceForNewThread: (selection) => Effect.succeed(selection),
           findPool: () => Effect.succeed(options.pool),
+          reportLimited: (instanceId, resetAt) =>
+            Effect.sync(() => {
+              limited.push({ instanceId, resetAt });
+            }),
+          pickFallbackSelection: (selection, excluded) =>
+            Effect.sync(() => {
+              fallbackPicks.push({
+                from: selection.instanceId ?? selection.provider,
+                excluded: [...excluded],
+              });
+              // "same-account" hands back the current account, which the handoff refuses.
+              return options.fallback === "same-account" ? selection : (options.fallback ?? null);
+            }),
           pickReplacementInstance: (selection, excluded) =>
             Effect.sync(() => {
               const from = selection.instanceId ?? selection.provider;
@@ -946,7 +967,7 @@ describe("ProviderRuntimeIngestion", () => {
               return next ? ({ ...selection, instanceId: next } as typeof selection) : null;
             }),
         };
-        return { shape, picks };
+        return { shape, picks, fallbackPicks, limited };
       }
 
       const readEvents = async (harness: Awaited<ReturnType<typeof createHarness>>) =>
@@ -1138,6 +1159,8 @@ describe("ProviderRuntimeIngestion", () => {
           resolveInstanceForNewThread: (selection) => Effect.succeed(selection),
           findPool: () => Effect.succeed(switchTestPool("switch")),
           pickReplacementInstance: (selection) => Effect.succeed(selection),
+          pickFallbackSelection: () => Effect.succeed(null),
+          reportLimited: () => Effect.void,
         };
         const harness = await createHarness({
           autoResumeAfterUsageLimits: true,
@@ -1152,6 +1175,132 @@ describe("ProviderRuntimeIngestion", () => {
         await harness.drain();
         const settled = (await harness.readProjectedThread())!;
         expect(settled.usageLimitRecovery).toMatchObject({ turnId, state: "waiting" });
+        expect(manualResumeEvents(await readEvents(harness))).toHaveLength(0);
+      });
+
+      const claudeFallback = {
+        provider: "claudeAgent",
+        instanceId: "claudeAgent",
+        model: "claude-sonnet-4-6",
+      } as ModelSelection;
+
+      it("moves the thread to the pool's fallback provider when no account is left", async () => {
+        const balancer = fakeBalancer({
+          pool: switchTestPool("switch", "provider"),
+          candidates: [],
+          fallback: claudeFallback,
+        });
+        const harness = await createHarness({ loadBalancer: balancer.shape });
+        const turnId = await limitFirstTurn(harness);
+        await waitForThread(
+          harness.engine,
+          (thread) => thread.modelSelection.provider === "claudeAgent",
+        );
+        await harness.drain();
+
+        expect(balancer.limited).toEqual([{ instanceId: "codex", resetAt: expect.any(String) }]);
+        expect(balancer.picks).toEqual([{ from: "codex", excluded: ["codex"] }]);
+        expect(balancer.fallbackPicks).toEqual([{ from: "codex", excluded: ["codex"] }]);
+        const settled = (await harness.readProjectedThread())!;
+        expect(settled.modelSelection).toMatchObject(claudeFallback);
+        expect(settled.usageLimitRecovery ?? null).toBeNull();
+        const events = await readEvents(harness);
+        const handoff = events.find(
+          (event) =>
+            event.type === "thread.meta-updated" && event.payload.providerHandoff !== undefined,
+        );
+        expect(
+          handoff?.type === "thread.meta-updated" && handoff.payload.providerHandoff,
+        ).toMatchObject({
+          sourceModelSelection: { provider: "codex", instanceId: "codex" },
+          reason: "load-balancer-fallback",
+        });
+        const resumes = manualResumeEvents(events);
+        expect(resumes).toHaveLength(1);
+        expect(resumes[0]?.sequence).toBeGreaterThan(handoff!.sequence);
+        expect(
+          resumes[0]?.type === "thread.goal-continuation-requested" &&
+            resumes[0].payload.sourceTurnId,
+        ).toBe(turnId);
+      });
+
+      it("tags an account switch inside the pool with its reason", async () => {
+        const balancer = fakeBalancer({
+          pool: switchTestPool("switch", "provider"),
+          candidates: ["codex-2"],
+          fallback: claudeFallback,
+        });
+        const harness = await createHarness({ loadBalancer: balancer.shape });
+        await limitFirstTurn(harness);
+        await waitForThread(harness.engine, (thread) => instanceOf(thread) === "codex-2");
+        await harness.drain();
+        // An account with room wins over the fallback.
+        expect(balancer.fallbackPicks).toEqual([]);
+        const handoff = (await readEvents(harness)).find(
+          (event) =>
+            event.type === "thread.meta-updated" && event.payload.providerHandoff !== undefined,
+        );
+        expect(
+          handoff?.type === "thread.meta-updated" && handoff.payload.providerHandoff,
+        ).toMatchObject({ reason: "load-balancer-account" });
+      });
+
+      it.each([
+        ["the pool waits for the reset", switchTestPool("wait", "provider")],
+        ["the pool asks per chat", switchTestPool("switch", "ask")],
+        ["the pool has no fallback", switchTestPool("switch", "none")],
+      ])("waits and still reports the limit when %s", async (_label, poolValue) => {
+        vi.spyOn(providerUsageRecovery, "providerUsageRecoveryBindingKey").mockImplementation(() =>
+          Effect.succeed(bindingKey),
+        );
+        const balancer = fakeBalancer({
+          pool: poolValue,
+          candidates: [],
+          fallback: claudeFallback,
+        });
+        const harness = await createHarness({
+          autoResumeAfterUsageLimits: true,
+          loadBalancer: balancer.shape,
+        });
+        const turnId = await startLimitTurn(harness, "switch");
+        harness.emit(refusal(turnId, "switch"));
+        await waitForThread(
+          harness.engine,
+          (thread) => thread.usageLimitRecovery != null && thread.session?.status === "error",
+        );
+        await harness.drain();
+        const settled = (await harness.readProjectedThread())!;
+        expect(settled.usageLimitRecovery).toMatchObject({ turnId, state: "waiting" });
+        expect(settled.modelSelection.provider).toBe("codex");
+        expect(balancer.fallbackPicks).toEqual([]);
+        expect(balancer.limited).toEqual([{ instanceId: "codex", resetAt: expect.any(String) }]);
+        expect(manualResumeEvents(await readEvents(harness))).toHaveLength(0);
+      });
+
+      it("restores the wait when the fallback handoff is refused", async () => {
+        vi.spyOn(providerUsageRecovery, "providerUsageRecoveryBindingKey").mockImplementation(() =>
+          Effect.succeed(bindingKey),
+        );
+        const balancer = fakeBalancer({
+          pool: switchTestPool("switch", "provider"),
+          candidates: [],
+          fallback: "same-account",
+        });
+        const harness = await createHarness({
+          autoResumeAfterUsageLimits: true,
+          loadBalancer: balancer.shape,
+        });
+        const turnId = await startLimitTurn(harness, "switch");
+        harness.emit(refusal(turnId, "switch"));
+        await waitForThread(
+          harness.engine,
+          (thread) => thread.usageLimitRecovery != null && thread.session?.status === "error",
+        );
+        await harness.drain();
+        const settled = (await harness.readProjectedThread())!;
+        expect(balancer.fallbackPicks).toHaveLength(1);
+        expect(settled.usageLimitRecovery).toMatchObject({ turnId, state: "waiting" });
+        expect(settled.modelSelection.provider).toBe("codex");
         expect(manualResumeEvents(await readEvents(harness))).toHaveLength(0);
       });
     });

@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { selectPoolInstance, tightestUsedPercent } from "./selectPoolInstance.ts";
+import {
+  describePoolAccounts,
+  resolvePoolFallbackActive,
+  selectPoolInstance,
+  tightestUsedPercent,
+} from "./loadBalancer.ts";
 
 const usage = (entries: Record<string, number>) => new Map(Object.entries(entries));
 
@@ -25,6 +30,7 @@ describe("selectPoolInstance", () => {
       });
       expect(selection?.instanceId).toBe("a");
       expect(selection?.reason).toBe("under cap (40% of 85%)");
+      expect(selection?.overCap).toBe(false);
     });
 
     it("moves to the next account once the first reaches the cap", () => {
@@ -54,6 +60,7 @@ describe("selectPoolInstance", () => {
       expect(selection).toEqual({
         instanceId: "b",
         reason: "all over cap: least used (88%)",
+        overCap: true,
       });
     });
 
@@ -83,7 +90,7 @@ describe("selectPoolInstance", () => {
         usageByInstanceId: usage({ a: 40, b: 10, c: 25 }),
         availableInstanceIds: ["a", "b", "c"],
       });
-      expect(selection).toEqual({ instanceId: "b", reason: "least used (10%)" });
+      expect(selection).toEqual({ instanceId: "b", reason: "least used (10%)", overCap: false });
     });
 
     it("breaks ties by pool order", () => {
@@ -181,7 +188,11 @@ describe("selectPoolInstance", () => {
         usageByInstanceId: usage({}),
         availableInstanceIds: ["a", "b"],
       });
-      expect(fill).toEqual({ instanceId: "a", reason: "under cap (usage unknown)" });
+      expect(fill).toEqual({
+        instanceId: "a",
+        reason: "under cap (usage unknown)",
+        overCap: false,
+      });
       const spread = selectPoolInstance({
         pool: spreadPool(["a", "b"]),
         usageByInstanceId: usage({ a: 30 }),
@@ -198,6 +209,168 @@ describe("selectPoolInstance", () => {
       });
       expect(selection?.instanceId).toBe("a");
     });
+  });
+});
+
+describe("selectPoolInstance account overrides", () => {
+  it("never picks a paused account", () => {
+    const selection = selectPoolInstance({
+      pool: { ...fillPool(["a", "b"]), accountOverrides: { a: { paused: true } } },
+      usageByInstanceId: usage({ a: 0, b: 50 }),
+      availableInstanceIds: ["a", "b"],
+    });
+    expect(selection?.instanceId).toBe("b");
+    expect(
+      selectPoolInstance({
+        pool: { ...spreadPool(["a"]), accountOverrides: { a: { paused: true } } },
+        usageByInstanceId: usage({}),
+        availableInstanceIds: ["a"],
+      }),
+    ).toBeNull();
+  });
+
+  it("an explicit paused: false behaves like no override", () => {
+    const selection = selectPoolInstance({
+      pool: { ...fillPool(["a", "b"]), accountOverrides: { a: { paused: false } } },
+      usageByInstanceId: usage({ a: 10, b: 0 }),
+      availableInstanceIds: ["a", "b"],
+    });
+    expect(selection?.instanceId).toBe("a");
+  });
+
+  it("uses a per-account cap instead of the pool cap in fill", () => {
+    const pool = { ...fillPool(["a", "b"], 85), accountOverrides: { a: { capPercent: 50 } } };
+    const selection = selectPoolInstance({
+      pool,
+      usageByInstanceId: usage({ a: 60, b: 70 }),
+      availableInstanceIds: ["a", "b"],
+    });
+    expect(selection).toEqual({
+      instanceId: "b",
+      reason: "under cap (70% of 85%)",
+      overCap: false,
+    });
+    const raised = selectPoolInstance({
+      pool: { ...fillPool(["a", "b"], 50), accountOverrides: { a: { capPercent: 95 } } },
+      usageByInstanceId: usage({ a: 90, b: 0 }),
+      availableInstanceIds: ["a", "b"],
+    });
+    expect(raised).toEqual({ instanceId: "a", reason: "under cap (90% of 95%)", overCap: false });
+  });
+
+  it("reports overCap when every candidate is over its own cap", () => {
+    const selection = selectPoolInstance({
+      pool: { ...fillPool(["a", "b"], 85), accountOverrides: { b: { capPercent: 30 } } },
+      usageByInstanceId: usage({ a: 90, b: 40 }),
+      availableInstanceIds: ["a", "b"],
+    });
+    expect(selection).toEqual({
+      instanceId: "b",
+      reason: "all over cap: least used (40%)",
+      overCap: true,
+    });
+  });
+
+  it("spread ignores per-account caps and never reports overCap", () => {
+    const selection = selectPoolInstance({
+      pool: { ...spreadPool(["a", "b"]), accountOverrides: { a: { capPercent: 10 } } },
+      usageByInstanceId: usage({ a: 20, b: 95 }),
+      availableInstanceIds: ["a", "b"],
+    });
+    expect(selection).toEqual({ instanceId: "a", reason: "least used (20%)", overCap: false });
+  });
+
+  it("ignores overrides for accounts outside the pool", () => {
+    const selection = selectPoolInstance({
+      pool: { ...fillPool(["a"]), accountOverrides: { z: { paused: true, capPercent: 10 } } },
+      usageByInstanceId: usage({ a: 20 }),
+      availableInstanceIds: ["a", "z"],
+    });
+    expect(selection?.instanceId).toBe("a");
+  });
+});
+
+describe("describePoolAccounts", () => {
+  it("marks the selected account receiving and the rest by state", () => {
+    expect(
+      describePoolAccounts({
+        pool: {
+          ...fillPool(["a", "b", "c", "d", "e", "f"], 80),
+          accountOverrides: { d: { paused: true }, b: { capPercent: 95 } },
+        },
+        usageByInstanceId: usage({ a: 85, b: 90, c: 100, d: 0, f: 10 }),
+        availableInstanceIds: ["a", "b", "c", "d", "f"],
+      }),
+    ).toEqual([
+      { instanceId: "a", usage: 85, cap: 80, state: "over-cap" },
+      { instanceId: "b", usage: 90, cap: 95, state: "receiving" },
+      { instanceId: "c", usage: 100, cap: 80, state: "limited" },
+      { instanceId: "d", usage: 0, cap: 80, state: "paused" },
+      { instanceId: "e", cap: 80, state: "unavailable" },
+      { instanceId: "f", usage: 10, cap: 80, state: "standby" },
+    ]);
+  });
+
+  it("agrees with selectPoolInstance in spread and never reports over-cap there", () => {
+    const input = {
+      pool: spreadPool(["a", "b", "a"], 50),
+      usageByInstanceId: usage({ a: 70, b: 60 }),
+      availableInstanceIds: ["a", "b"],
+    };
+    expect(describePoolAccounts(input)).toEqual([
+      { instanceId: "a", usage: 70, cap: 50, state: "standby" },
+      { instanceId: "b", usage: 60, cap: 50, state: "receiving" },
+    ]);
+    expect(selectPoolInstance(input)?.instanceId).toBe("b");
+  });
+
+  it("marks the least used over-cap account receiving when all are over the cap", () => {
+    expect(
+      describePoolAccounts({
+        pool: fillPool(["a", "b"]),
+        usageByInstanceId: usage({ a: 95, b: 90 }),
+        availableInstanceIds: ["a", "b"],
+      }).map((account) => account.state),
+    ).toEqual(["over-cap", "receiving"]);
+  });
+
+  it("never marks an excluded account receiving", () => {
+    expect(
+      describePoolAccounts({
+        pool: fillPool(["a", "b"]),
+        usageByInstanceId: usage({ a: 10, b: 20 }),
+        availableInstanceIds: ["a", "b"],
+        excludeInstanceIds: ["a"],
+      }).map((account) => account.state),
+    ).toEqual(["standby", "receiving"]);
+  });
+
+  it("returns an empty list for an empty pool", () => {
+    expect(
+      describePoolAccounts({
+        pool: fillPool([]),
+        usageByInstanceId: usage({}),
+        availableInstanceIds: [],
+      }),
+    ).toEqual([]);
+  });
+});
+
+describe("resolvePoolFallbackActive", () => {
+  const overCap = { overCap: true };
+  const underCap = { overCap: false };
+
+  it("is active only for a provider fallback with no account under its cap", () => {
+    expect(resolvePoolFallbackActive({ fallback: "provider" }, null)).toBe(true);
+    expect(resolvePoolFallbackActive({ fallback: "provider" }, overCap)).toBe(true);
+    expect(resolvePoolFallbackActive({ fallback: "provider" }, underCap)).toBe(false);
+  });
+
+  it("is never active for none, ask, or an absent fallback", () => {
+    for (const pool of [{ fallback: "none" as const }, { fallback: "ask" as const }, {}]) {
+      expect(resolvePoolFallbackActive(pool, null)).toBe(false);
+      expect(resolvePoolFallbackActive(pool, overCap)).toBe(false);
+    }
   });
 });
 

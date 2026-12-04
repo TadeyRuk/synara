@@ -2073,6 +2073,9 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
                   ...(command.providerHandoffStopsBackgroundTasks === true
                     ? { stopBackgroundTasks: true }
                     : {}),
+                  ...(command.providerHandoffReason !== undefined
+                    ? { reason: command.providerHandoffReason }
+                    : {}),
                 },
               }
             : {}),

@@ -6064,6 +6064,67 @@ describe("ChatView transcript geometry (full app)", () => {
         await mounted.cleanup();
       }
     });
+
+    it("explains a server-initiated fallback switch and keeps the composer on the new provider", async () => {
+      const snapshot = createSnapshotForTargetUser({
+        targetMessageId: MessageId.makeUnsafe("msg-handoff-fallback"),
+        targetText: "Keep going through the queue consumer",
+      });
+      const thread = snapshot.threads[0]!;
+      // The load balancer moved the chat from Claude to Codex on its own: no composer
+      // pick made it, so the composer must follow the thread to Codex.
+      const switchedThread = {
+        ...thread,
+        modelSelection: { provider: "codex" as const, model: "gpt-5.5" },
+        activities: [
+          {
+            id: EventId.makeUnsafe("provider-handoff:lb-fallback"),
+            createdAt: isoAt(124),
+            kind: "provider.handoff",
+            summary: "Handed off from Claude (claude-sonnet-4-6) to Codex (gpt-5.5)",
+            tone: "info" as const,
+            turnId: null,
+            sequence: 900,
+            payload: {
+              sourceProvider: "claudeAgent",
+              sourceModel: "claude-sonnet-4-6",
+              targetProvider: "codex",
+              targetModel: "gpt-5.5",
+              reason: "load-balancer-fallback",
+            },
+          },
+        ],
+      };
+      const mounted = await mountChatView({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot: { ...snapshot, threads: [switchedThread] },
+        configureFixture: withClaudeReady,
+      });
+      try {
+        const divider = await vi.waitFor(() => {
+          const element = document.querySelector<HTMLElement>(
+            '[data-provider-handoff-divider="true"]',
+          );
+          expect(element).not.toBeNull();
+          return element!;
+        });
+        divider.querySelector("button")!.click();
+        await vi.waitFor(() => {
+          const reason = document.querySelector("[data-provider-handoff-reason]");
+          expect(reason?.getAttribute("data-provider-handoff-reason")).toBe(
+            "load-balancer-fallback",
+          );
+          expect(reason?.textContent).toContain("Every Claude account was full");
+        });
+        await vi.waitFor(() => {
+          const leading = document.querySelector('[data-chat-composer-leading="true"]');
+          expect(leading?.textContent).toContain("GPT-5.5");
+          expect(leading?.textContent).not.toContain("Claude Sonnet");
+        });
+      } finally {
+        await mounted.cleanup();
+      }
+    });
   });
 
   it("uses the persisted thread access mode instead of a stale composer draft", async () => {

@@ -169,6 +169,24 @@ export type LoadBalancerStrategy = typeof LoadBalancerStrategy.Type;
 export const LoadBalancerOnLimit = Schema.Literals(["wait", "switch"]);
 export type LoadBalancerOnLimit = typeof LoadBalancerOnLimit.Type;
 
+/**
+ * Where a pool's work goes once every account is at its cap: nowhere ("none"), another provider
+ * ("provider"), or a destination the user picks per chat ("ask").
+ */
+export const LoadBalancerFallbackMode = Schema.Literals(["none", "provider", "ask"]);
+export type LoadBalancerFallbackMode = typeof LoadBalancerFallbackMode.Type;
+
+/** Per-account tweaks inside one pool; an absent key keeps the pool behaviour. */
+export const LoadBalancerAccountOverride = Schema.Struct({
+  /** Replaces the pool cap for this account. */
+  capPercent: Schema.optionalKey(
+    Schema.Number.check(Schema.isBetween({ minimum: 10, maximum: 100 })),
+  ),
+  /** A paused account never receives new work. */
+  paused: Schema.optionalKey(Schema.Boolean),
+});
+export type LoadBalancerAccountOverride = typeof LoadBalancerAccountOverride.Type;
+
 export const LoadBalancerPool = Schema.Struct({
   id: TrimmedString.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
   /** Every member must be an instance of this provider; pools never mix providers. */
@@ -182,6 +200,18 @@ export const LoadBalancerPool = Schema.Struct({
   ),
   /** What a running chat does when its account hits a limit; "switch" is opt-in. */
   onLimit: LoadBalancerOnLimit.pipe(Schema.withDecodingDefault(() => "wait" as const)),
+  // The keys below have no decoding defaults on purpose: the server must tell an absent key
+  // (an older client that does not know them) from a value, so it can keep the stored one.
+  /** Per-account overrides keyed by instance id; absent means none. */
+  accountOverrides: Schema.optionalKey(
+    Schema.Record(ProviderInstanceId, LoadBalancerAccountOverride),
+  ),
+  /** Absent means "none". */
+  fallback: Schema.optionalKey(LoadBalancerFallbackMode),
+  /** With fallback "provider": the provider that takes over; never the pool's own provider. */
+  fallbackProvider: Schema.optionalKey(ProviderKind),
+  /** With fallback "provider": a specific account; absent means that provider's default. */
+  fallbackInstanceId: Schema.optionalKey(ProviderInstanceId),
 });
 export type LoadBalancerPool = typeof LoadBalancerPool.Type;
 

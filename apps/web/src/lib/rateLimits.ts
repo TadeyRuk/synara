@@ -4,6 +4,8 @@
 
 import { t } from "~/i18n";
 import type { OrchestrationThread } from "@synara/contracts";
+import type { TimestampFormat } from "~/appSettings";
+import { formatShortTimestamp } from "~/timestampFormat";
 import { providerUsageLearnMoreHref } from "@synara/shared/providerUsage";
 
 export interface RateLimitWindow {
@@ -402,6 +404,24 @@ export function deriveVisibleRateLimitRows(
 export function formatRateLimitRemainingPercent(remainingPercent: number | undefined): string {
   if (remainingPercent === undefined) return "—";
   return `${Math.round(Math.min(100, Math.max(0, remainingPercent)))}%`;
+}
+
+/** A reset within half a day reads as a bare time (a five-hour window past midnight is
+ *  still "00:29"); a weekly reset carries its weekday. */
+const RESET_TIME_ONLY_WITHIN_MS = 12 * 3_600_000;
+
+/** A reset as clock time in the user's timestamp format (the transcript's own helper). */
+export function formatRateLimitResetTime(
+  resetMs: number,
+  nowMs: number,
+  locale: string,
+  timestampFormat: TimestampFormat,
+): string {
+  const iso = new Date(resetMs).toISOString();
+  const time = formatShortTimestamp(iso, timestampFormat, locale);
+  if (resetMs - nowMs <= RESET_TIME_ONLY_WITHIN_MS) return time;
+  const weekday = new Intl.DateTimeFormat(locale, { weekday: "short" }).format(resetMs);
+  return `${weekday} ${time}`;
 }
 
 /** Relative reset countdown, e.g. "Resets in 2h 16m" / "Resets in 5d 11h". */

@@ -53,7 +53,7 @@ import { ChatsSettingsView } from "../components/settings/views/ChatsSettingsVie
 import { GeneralSettingsView } from "../components/settings/views/GeneralSettingsView";
 import { LayoutSettingsView } from "../components/settings/views/LayoutSettingsView";
 import { PrivacySettingsView } from "../components/settings/views/PrivacySettingsView";
-import { LoadBalancerSettingsSection } from "../components/settings/LoadBalancerSettings";
+import { LoadBalancerSettingsView } from "../components/settings/loadBalancer/LoadBalancerSettingsView";
 import { UsageLimitSettingsSection } from "../components/settings/views/UsageLimitSettingsSection";
 import { WorktreeDefaultsSection } from "../components/settings/views/WorktreeDefaultsSection";
 import { Badge } from "../components/ui/badge";
@@ -196,14 +196,11 @@ function SettingsRouteView() {
             key={settingsTarget ?? ""}
             billingEnabled={billingEnabled && isController}
             target={settingsTarget}
-            overviewExtra={
-              <>
-                <UsageLimitSettingsSection {...binding} />
-                <LoadBalancerSettingsSection />
-              </>
-            }
+            overviewExtra={<UsageLimitSettingsSection {...binding} />}
           />
         );
+      case "loadBalancer":
+        return <LoadBalancerSettingsView />;
       default:
         return null;
     }
@@ -245,7 +242,9 @@ function SettingsRouteView() {
             <div
               className={cn(
                 "mx-auto w-full px-6 py-8",
-                activeSection === "connectors" || activeSection === "usage"
+                activeSection === "connectors" ||
+                  activeSection === "usage" ||
+                  activeSection === "loadBalancer"
                   ? "max-w-4xl"
                   : activeSection === "profile"
                     ? "max-w-3xl"

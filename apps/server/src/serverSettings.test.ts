@@ -180,6 +180,66 @@ describe("ServerSettingsService", () => {
     expect(cleared.loadBalancer).toEqual({ enabled: false, pools: [] });
   });
 
+  it("decodes first-release pools and keeps newer pool fields an older client leaves out", async () => {
+    // A pool as the first load balancer release (acc1f54) stored it: no overrides or fallback.
+    const firstRelease = {
+      id: "claude",
+      provider: "claudeAgent",
+      instanceIds: ["claudeAgent", "claude_work"],
+      strategy: "fill",
+      capPercent: 85,
+      onLimit: "switch",
+    };
+    expect(
+      Schema.decodeUnknownSync(ServerSettingsSchema)({
+        loadBalancer: { enabled: true, pools: [firstRelease] },
+      }).loadBalancer,
+    ).toEqual({ enabled: true, pools: [firstRelease] });
+
+    const settings = await runWithSettings(
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsService;
+        yield* service.start;
+        yield* service.updateSettings({
+          providerInstances: {
+            claude_work: { driver: "claudeAgent", enabled: true, config: {} },
+          },
+        });
+        yield* service.updateSettings(
+          Schema.decodeUnknownSync(ServerSettingsPatchSchema)({
+            loadBalancer: {
+              enabled: true,
+              pools: [
+                {
+                  ...firstRelease,
+                  accountOverrides: { claude_work: { capPercent: 70 } },
+                  fallback: "provider",
+                  fallbackProvider: "codex",
+                },
+              ],
+            },
+          }),
+        );
+        // An older client rewrites the pool without the keys it does not know.
+        yield* service.updateSettings(
+          Schema.decodeUnknownSync(ServerSettingsPatchSchema)({
+            loadBalancer: { enabled: true, pools: [{ ...firstRelease, capPercent: 60 }] },
+          }),
+        );
+        return yield* service.getSettings;
+      }),
+    );
+    expect(settings.loadBalancer.pools).toEqual([
+      {
+        ...firstRelease,
+        capPercent: 60,
+        accountOverrides: { claude_work: { capPercent: 70 } },
+        fallback: "provider",
+        fallbackProvider: "codex",
+      },
+    ]);
+  });
+
   it.each(["startup", "update"] as const)(
     "preserves a settings envelope from a newer build during %s",
     async (operation) => {

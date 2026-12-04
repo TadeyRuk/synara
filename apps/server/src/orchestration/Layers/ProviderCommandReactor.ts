@@ -8822,6 +8822,7 @@ const make = Effect.gen(function* () {
           sourceModelSelection: event.payload.providerHandoff.sourceModelSelection,
           targetModelSelection: event.payload.modelSelection,
           stopBackgroundTasks: event.payload.providerHandoff.stopBackgroundTasks === true,
+          reason: event.payload.providerHandoff.reason,
         }
       : undefined;
 
@@ -8859,6 +8860,8 @@ const make = Effect.gen(function* () {
     // Preserve the full selections so the divider matches both composer model triggers.
     sourceModelSelection: modelSelectionJson(input.sourceModelSelection),
     targetModelSelection: modelSelectionJson(input.targetModelSelection),
+    // Why the load balancer moved the thread; absent for a handoff the user asked for.
+    ...(input.reason !== undefined ? { reason: input.reason } : {}),
   });
 
   // A failed durable outcome write cannot authorize replay of the native handoff.

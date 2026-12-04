@@ -26,6 +26,7 @@ export const SETTINGS_SECTION_IDS = [
   "providers",
   "skills",
   "usage",
+  "loadBalancer",
   "connectors",
   "integrations",
   "connections",
@@ -199,6 +200,14 @@ const ALL_SETTINGS_NAV_ITEMS: readonly SettingsNavItem[] = [
     eyebrow: "Provider limits",
   },
   {
+    id: "loadBalancer",
+    group: "agents",
+    label: "settings:nav_loadBalancer",
+    description: "settings:nav_loadBalancerDescription",
+    icon: "agent-network",
+    eyebrow: "Account routing",
+  },
+  {
     id: "connectors",
     group: "connections",
     label: "settings:connectors",
@@ -344,6 +353,7 @@ const HOST_SETTINGS_SECTIONS: ReadonlySet<SettingsSectionId> = new Set([
   "providers",
   "skills",
   "usage",
+  "loadBalancer",
   "connectors",
   "integrations",
 ]);

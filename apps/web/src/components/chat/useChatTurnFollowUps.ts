@@ -1,4 +1,4 @@
-import { MessageId, ThreadId, type ProviderKind } from "@synara/contracts";
+import { MessageId, ThreadId, type ModelSelection, type ProviderKind } from "@synara/contracts";
 import { resolveTailUserMessageEditTarget } from "@synara/shared/conversationEdit";
 import { providerSupportsNativeTurnSteering } from "@synara/shared/providerMetadata";
 import { deriveAssociatedWorktreeMetadata } from "@synara/shared/threadWorkspace";
@@ -484,73 +484,100 @@ export function useChatTurnFollowUps({
   // a request that never reached the provider, or continues the interrupted or
   // failed latest turn. Neither adds a chat message. A model picked meanwhile
   // is saved first, through the provider handoff when it changes provider.
-  const onResumeTurn = useCallback(async (): Promise<boolean> => {
-    const api = readNativeApi();
-    const current = getThreadFromState(useStore.getState(), threadId);
-    if (
-      !api ||
-      !isServerThread ||
-      !current ||
-      sendInFlightRef.current ||
-      current.session?.status === "running" ||
-      current.hasPendingApprovals ||
-      current.hasPendingUserInput
-    )
-      return false;
-    const modelSelection = turnDispatchSettings.modelSelection;
-    const needsProviderHandoff = turnNeedsProviderHandoff({ thread: current, modelSelection });
-    if (needsProviderHandoff && canSendWithProviderHandoff?.(modelSelection) === false) {
-      return false;
-    }
-    sendInFlightRef.current = true;
-    setThreadError(current.id, null);
-    const resumeTurn = async () => {
-      if (needsProviderHandoff && prepareProviderHandoffForSend) {
-        await prepareProviderHandoffForSend(current, modelSelection);
+  // `override` is a destination picked in the usage-limit card (another account,
+  // the pool's fallback, any provider): it replaces the composer's selection, and
+  // the armed wait for the reset is cancelled once the handoff has succeeded, since
+  // the server refuses to resume a turn that is still waiting. A failed handoff keeps
+  // the wait.
+  const resumeTurnWith = useCallback(
+    async (override?: ModelSelection): Promise<boolean> => {
+      const api = readNativeApi();
+      const current = getThreadFromState(useStore.getState(), threadId);
+      if (
+        !api ||
+        !isServerThread ||
+        !current ||
+        sendInFlightRef.current ||
+        current.session?.status === "running" ||
+        current.hasPendingApprovals ||
+        current.hasPendingUserInput
+      )
+        return false;
+      const modelSelection = override ?? turnDispatchSettings.modelSelection;
+      const needsProviderHandoff = turnNeedsProviderHandoff({ thread: current, modelSelection });
+      if (needsProviderHandoff && canSendWithProviderHandoff?.(modelSelection) === false) {
+        return false;
       }
-      await persistThreadSettingsForNextTurn({
-        // The handoff owns the model switch. Save modes only after it succeeds.
-        ...(needsProviderHandoff
-          ? {
-              runtimeMode: turnDispatchSettings.runtimeMode,
-              interactionMode: turnDispatchSettings.interactionMode,
-            }
-          : threadSettingsDispatchFields(turnDispatchSettings)),
-        threadId: current.id,
-        createdAt: new Date().toISOString(),
-      });
-      await api.orchestration.dispatchCommand({
-        type: "thread.turn.resume",
-        commandId: newCommandId(),
-        threadId: current.id,
-        // This click is the consent a resent message needs to keep the computer
-        // access it asked for, checked against the current generation like a send.
-        computerControlGeneration: turnDispatchSettings.computerControlGeneration ?? 0,
-        createdAt: new Date().toISOString(),
-      });
-    };
-    // No `finally`: React Compiler cannot lower it (chatHotPath.compiler.test.ts).
-    try {
-      await resumeTurn();
-      sendInFlightRef.current = false;
-      return true;
-    } catch (err) {
-      sendInFlightRef.current = false;
-      if (!(err instanceof ProviderHandoffBackgroundTasksError)) {
-        setThreadError(current.id, err instanceof Error ? err.message : "Could not resume task.");
+      sendInFlightRef.current = true;
+      setThreadError(current.id, null);
+      const resumeTurn = async () => {
+        if (needsProviderHandoff && prepareProviderHandoffForSend) {
+          await prepareProviderHandoffForSend(current, modelSelection);
+        }
+        const waitingRecovery = getThreadFromState(
+          useStore.getState(),
+          current.id,
+        )?.usageLimitRecovery;
+        if (override && waitingRecovery) {
+          await api.orchestration.dispatchCommand({
+            type: "thread.turn.interrupt",
+            requestedBy: "user",
+            usageLimitRecoveryId: waitingRecovery.id,
+            commandId: newCommandId(),
+            threadId: current.id,
+            createdAt: new Date().toISOString(),
+          });
+        }
+        await persistThreadSettingsForNextTurn({
+          // The handoff owns the model switch. Save modes only after it succeeds.
+          ...(needsProviderHandoff
+            ? {
+                runtimeMode: turnDispatchSettings.runtimeMode,
+                interactionMode: turnDispatchSettings.interactionMode,
+              }
+            : threadSettingsDispatchFields({ ...turnDispatchSettings, modelSelection })),
+          threadId: current.id,
+          createdAt: new Date().toISOString(),
+        });
+        await api.orchestration.dispatchCommand({
+          type: "thread.turn.resume",
+          commandId: newCommandId(),
+          threadId: current.id,
+          // This click is the consent a resent message needs to keep the computer
+          // access it asked for, checked against the current generation like a send.
+          computerControlGeneration: turnDispatchSettings.computerControlGeneration ?? 0,
+          createdAt: new Date().toISOString(),
+        });
+      };
+      // No `finally`: React Compiler cannot lower it (chatHotPath.compiler.test.ts).
+      try {
+        await resumeTurn();
+        sendInFlightRef.current = false;
+        return true;
+      } catch (err) {
+        sendInFlightRef.current = false;
+        if (!(err instanceof ProviderHandoffBackgroundTasksError)) {
+          setThreadError(current.id, err instanceof Error ? err.message : "Could not resume task.");
+        }
+        return false;
       }
-      return false;
-    }
-  }, [
-    threadId,
-    isServerThread,
-    sendInFlightRef,
-    turnDispatchSettings,
-    canSendWithProviderHandoff,
-    prepareProviderHandoffForSend,
-    persistThreadSettingsForNextTurn,
-    setThreadError,
-  ]);
+    },
+    [
+      threadId,
+      isServerThread,
+      sendInFlightRef,
+      turnDispatchSettings,
+      canSendWithProviderHandoff,
+      prepareProviderHandoffForSend,
+      persistThreadSettingsForNextTurn,
+      setThreadError,
+    ],
+  );
+  const onResumeTurn = useCallback((): Promise<boolean> => resumeTurnWith(), [resumeTurnWith]);
+  const onContinueTurnElsewhere = useCallback(
+    (selection: ModelSelection): Promise<boolean> => resumeTurnWith(selection),
+    [resumeTurnWith],
+  );
 
   const onResumeWorkflowRun = useCallback(async () => {
     if (!workflowRunState?.scriptPath || !workflowRunState.runId) return;
@@ -759,6 +786,7 @@ export function useChatTurnFollowUps({
   return {
     onSubmitPlanFollowUp,
     onResumeTurn,
+    onContinueTurnElsewhere,
     onEditUserMessage,
     onResumeWorkflowRun,
     onImplementPlanInNewThread,

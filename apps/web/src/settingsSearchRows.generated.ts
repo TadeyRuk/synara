@@ -362,7 +362,7 @@ export const GENERATED_SETTINGS_SEARCH_ROWS: readonly GeneratedSettingsSearchRow
   },
   {
     target: "setting-load-balancer",
-    section: "usage",
+    section: "loadBalancer",
     title: "settings:loadBalancer_enable",
     description: "settings:loadBalancer_enableDescription",
   },

@@ -17,6 +17,7 @@ import {
   type OrchestrationLatestTurnState,
   type OrchestrationThreadActivity,
   type ProviderKind,
+  ThreadProviderHandoffReason,
   type ToolLifecycleItemType,
   type TurnId,
   type UserInputQuestion,
@@ -100,6 +101,8 @@ export interface ProviderHandoffInfo {
   /** Set when that side requested fast mode but its session was not serving it. */
   sourceFastModeNotice?: FastModeNotice | null;
   targetFastModeNotice?: FastModeNotice | null;
+  /** Why the server moved the chat by itself (the load balancer); absent for a user handoff. */
+  reason?: ThreadProviderHandoffReason;
 }
 
 export type ProviderContextLifecycleReason =
@@ -1809,6 +1812,8 @@ function asHandoffModelSelection(
   return fallback as ModelSelection;
 }
 
+const isThreadProviderHandoffReason = Schema.is(ThreadProviderHandoffReason);
+
 export function extractProviderHandoffInfo(
   payload: Record<string, unknown> | null,
   status: ProviderHandoffInfo["status"],
@@ -1820,6 +1825,7 @@ export function extractProviderHandoffInfo(
   if (!sourceProvider || !targetProvider || !sourceModel || !targetModel) {
     return null;
   }
+  const reason = payload?.reason;
   return {
     status,
     sourceProvider,
@@ -1839,6 +1845,7 @@ export function extractProviderHandoffInfo(
     ...(status === "failed" && payload?.reason === PROVIDER_HANDOFF_BACKGROUND_TASKS_REASON
       ? { blockedByBackgroundTasks: true }
       : {}),
+    ...(isThreadProviderHandoffReason(reason) ? { reason } : {}),
   };
 }
 

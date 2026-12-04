@@ -187,7 +187,10 @@ interface CreationCoordinatorDependencies {
     readonly callerThreadId: string;
     readonly targetProjectId: ProjectId;
   }) => Effect.Effect<void, ToolInputError>;
-  /** Load balancer hook: may move the resolved target to another account of the same provider. */
+  /**
+   * Load balancer hook: may move the resolved target to another account of the same provider,
+   * or to a pool's fallback on another provider (accepted only when it passes target validation).
+   */
   readonly balanceTargetInstance?: (
     target: ModelSelection,
     context: { readonly threadId: string },
@@ -621,13 +624,6 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
             ...(providerAvailability !== undefined ? { availability: providerAvailability } : {}),
             cwd: project.workspaceRoot,
           });
-          // Decided once at plan time so everything downstream (runtime mode checks, the
-          // thread.create command) sees the final account.
-          const target = balanceTargetInstance
-            ? yield* balanceTargetInstance(resolvedTarget, {
-                threadId: makeAgentCreationIds(operationId, index).threadId,
-              })
-            : resolvedTarget;
           const externalPolicy =
             context.kind === "external-client"
               ? resolveExternalMcpRuntimePolicy({
@@ -636,6 +632,67 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                   capabilities: context.capabilities,
                 })
               : null;
+          const inheritedRuntimeMode =
+            context.kind === "hub-work" ? context.inheritedRuntimeMode : undefined;
+          const runtimeModeFor = (selection: ModelSelection): RuntimeMode =>
+            externalPolicy?.runtimeMode ??
+            spec.runtimeMode ??
+            // An inherited default may need a stricter mode on a different provider.
+            // Explicit requests still reach validation unchanged.
+            (inheritedRuntimeMode !== undefined &&
+            autoRuntimeModeSelectionIssue({
+              runtimeMode: inheritedRuntimeMode,
+              modelSelection: selection,
+            }) !== null
+              ? "approval-required"
+              : inheritedRuntimeMode) ??
+            (context.kind === "external-client" || caller!.runtimeMode === "auto"
+              ? "approval-required"
+              : caller!.runtimeMode);
+          // Decided once at plan time so everything downstream (runtime mode checks, the
+          // thread.create command) sees the final account.
+          const balancedTarget = balanceTargetInstance
+            ? yield* balanceTargetInstance(resolvedTarget, {
+                threadId: makeAgentCreationIds(operationId, index).threadId,
+              })
+            : resolvedTarget;
+          // A pool fallback hands back another provider and model. Agents follow it only when
+          // that target passes the same checks an agent's own request would; otherwise they
+          // keep the account they asked for.
+          const target =
+            balancedTarget.provider === resolvedTarget.provider
+              ? balancedTarget
+              : yield* resolveAgentGatewayTarget({
+                  target: balancedTarget,
+                  discovery: providerDiscovery,
+                  ...(providerAvailabilities.get(balancedTarget.provider) !== undefined
+                    ? { availability: providerAvailabilities.get(balancedTarget.provider)! }
+                    : {}),
+                  cwd: project.workspaceRoot,
+                }).pipe(
+                  Effect.map((fallback) => {
+                    const mode = runtimeModeFor(fallback);
+                    return providerSupportsDelegatedRuntimeMode(fallback.provider, mode) &&
+                      autoRuntimeModeSelectionIssue({
+                        runtimeMode: mode,
+                        modelSelection: fallback,
+                      }) === null
+                      ? fallback
+                      : null;
+                  }),
+                  Effect.catch(() => Effect.succeed(null)),
+                  Effect.flatMap((fallback) =>
+                    fallback !== null
+                      ? Effect.succeed(fallback)
+                      : Effect.logInfo(
+                          "agent gateway: refused the load balancer fallback, keeping the requested account",
+                          {
+                            requested: resolvedTarget.provider,
+                            fallback: balancedTarget.provider,
+                          },
+                        ).pipe(Effect.as(resolvedTarget)),
+                  ),
+                );
           const environment =
             externalPolicy?.environment ??
             spec.environment ??
@@ -647,25 +704,7 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
               ),
             );
           }
-          const inheritedRuntimeMode =
-            context.kind === "hub-work" ? context.inheritedRuntimeMode : undefined;
-          // An inherited default may need a stricter mode on a different provider.
-          // Explicit requests still reach validation unchanged.
-          const compatibleInheritedRuntimeMode =
-            inheritedRuntimeMode !== undefined &&
-            autoRuntimeModeSelectionIssue({
-              runtimeMode: inheritedRuntimeMode,
-              modelSelection: target,
-            }) !== null
-              ? "approval-required"
-              : inheritedRuntimeMode;
-          const runtimeMode =
-            externalPolicy?.runtimeMode ??
-            spec.runtimeMode ??
-            compatibleInheritedRuntimeMode ??
-            (context.kind === "external-client" || caller!.runtimeMode === "auto"
-              ? "approval-required"
-              : caller!.runtimeMode);
+          const runtimeMode = runtimeModeFor(target);
           if (
             context.kind !== "external-client" &&
             runtimeModeEscalatesPrivilege(caller!.runtimeMode, runtimeMode)

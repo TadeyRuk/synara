@@ -48,7 +48,13 @@ function makeReadModel(
   };
 }
 
-const decideHandoff = (modelSelection: ModelSelection, readModel = makeReadModel()) =>
+const decideHandoff = (
+  modelSelection: ModelSelection,
+  readModel = makeReadModel(),
+  extra: {
+    readonly providerHandoffReason?: "load-balancer-account" | "load-balancer-fallback";
+  } = {},
+) =>
   Effect.runPromise(
     decideOrchestrationCommand({
       command: {
@@ -57,6 +63,7 @@ const decideHandoff = (modelSelection: ModelSelection, readModel = makeReadModel
         threadId: THREAD_ID,
         modelSelection,
         providerHandoff: true,
+        ...extra,
       },
       readModel,
     }),
@@ -77,6 +84,24 @@ describe("decider same-thread provider handoff", () => {
     // The handoff only rebinds the provider; the workspace stays untouched.
     expect(single?.payload).not.toHaveProperty("worktreePath");
     expect(single?.payload).not.toHaveProperty("branch");
+    expect(
+      single?.type === "thread.meta-updated" ? single.payload.providerHandoff : undefined,
+    ).not.toHaveProperty("reason");
+  });
+
+  it("records why the load balancer moved the thread", async () => {
+    const event = await decideHandoff(
+      { provider: "claudeAgent", model: "claude-sonnet-4-6" },
+      makeReadModel(),
+      { providerHandoffReason: "load-balancer-fallback" },
+    );
+    const single = Array.isArray(event) ? event[0] : event;
+    expect(single).toMatchObject({
+      type: "thread.meta-updated",
+      payload: {
+        providerHandoff: { sourceModelSelection: SOURCE, reason: "load-balancer-fallback" },
+      },
+    });
   });
 
   it("hands off to another account of the same provider in place", async () => {
