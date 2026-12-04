@@ -1,6 +1,6 @@
 # Offload balancer plan
 
-Status: draft, 2026-12-04. Branch `offload-balancer` (first cut `d1faa5c`).
+Status: implemented on branch `offload-balancer`, 2026-12-04 (`cec45ab` lock, `b039f7f` workers, `a0640b1` sender, `51ff42a` UI). Not deployed.
 
 ## Goal
 
@@ -13,13 +13,13 @@ tailnet, balancing between Claude logins (CLIProxy already does that, `fill-firs
 
 ## Where things stand
 
-| Piece | State |
-|---|---|
-| Sender: `offloadClient.start()` | Takes a named `hostId` from `offload-hosts.json`. `d1faa5c` adds `"auto"`. |
-| `d1faa5c` load signal | Busy chats from `GET /api/offload/chats`. That list is capped at 50 threads, leaves out subagents and knows nothing about RAM or disk. |
+| Piece                                 | State                                                                                                                                      |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Sender: `offloadClient.start()`       | Takes a named `hostId` from `offload-hosts.json`. `d1faa5c` adds `"auto"`.                                                                 |
+| `d1faa5c` load signal                 | Busy chats from `GET /api/offload/chats`. That list is capped at 50 threads, leaves out subagents and knows nothing about RAM or disk.     |
 | Receiver: `POST /api/offload/receive` | Accepts anything that passes auth. No limit on running agents. `Semaphore(1)` only covers receiving the upload. A repeated id returns 409. |
-| Workers | claire is up (4 cores, 5.8 GB). rukkan-tether is down because of the lock bug below (16 cores, 15 GB, also runs the NAS and CLIProxy). |
-| UI | The Offload dialog has a machine picker with no auto option. |
+| Workers                               | claire is up (4 cores, 5.8 GB). rukkan-tether is down because of the lock bug below (16 cores, 15 GB, also runs the NAS and CLIProxy).     |
+| UI                                    | The Offload dialog has a machine picker with no auto option.                                                                               |
 
 ### Lock bug that keeps rukkan-tether down
 
@@ -44,12 +44,12 @@ containers.
 
 ### Phase 0: prerequisites
 
-| # | Work | Kind |
-|---|---|---|
-| 0.1 | **Fix the lock's liveness check.** (a) If `owner.pid === process.pid` and the token differs, the owner is dead: two live processes cannot share a pid in one namespace. (b) Store `bootId` (Linux `/proc/sys/kernel/random/boot_id`) in `owner.json`. A different boot means the owner is dead. Old owner files without `bootId` keep today's behavior. Add tests for both rules plus the current cases. | code |
-| 0.2 | **Unblock rukkan now.** With approval: move the stale `state.sqlite.lifecycle-lock` aside (not delete), then `systemctl --user reset-failed` and start the service. Keep `PrivatePIDs`. | ops |
-| 0.3 | **Check providers on each worker.** Does Synara on claire and rukkan reach Claude through CLIProxy `:8448`? Neither env file sets `ANTHROPIC_BASE_URL`, so check the Synara provider settings on each. Can it find `claude` and `codex` on the service `PATH`? Non-interactive ssh on claire found neither. | check |
-| 0.4 | **Measure one agent's cost.** Peak RSS and CPU of one offloaded Claude turn on claire, so the default limits rest on numbers and not guesses. | measure |
+| #   | Work                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Kind    |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------- |
+| 0.1 | **Lock liveness (done, revised).** A blanket "owner pid equals my pid means stale" rule was dropped: two containers sharing a volume are both pid 1 and it would let one steal a live lock. Owners now record hostname, boot id, pid namespace and start time (Linux). A different boot of the same host, or a same-namespace pid with another start time, counts as dead. An owner in another pid namespace (systemd `PrivatePIDs`, which gives every start a new one) cannot be judged from inside, so that case is handled by the unit (0.2). | code    |
+| 0.2 | **Unblock rukkan (done).** Stale lock moved to `state.sqlite.lifecycle-lock.stale-20261204`; service healthy. **Pending:** an `ExecStartPre=+` step that moves the lock aside only when no process on the host has the database open, so the next unclean stop does not repeat this.                                                                                                                                                                                                                                                             | ops     |
+| 0.3 | **Providers (checked).** Claude 2.1.333 and Codex are ready on both workers, but each logs in to Claude directly (the `main` account), not through CLIProxy, so worker agents skip the account balancer. Original question: Does Synara on claire and rukkan reach Claude through CLIProxy `:8448`? Neither env file sets `ANTHROPIC_BASE_URL`, so check the Synara provider settings on each. Can it find `claude` and `codex` on the service `PATH`? Non-interactive ssh on claire found neither.                                              | check   |
+| 0.4 | **Measure one agent's cost.** Peak RSS and CPU of one offloaded Claude turn on claire, so the default limits rest on numbers and not guesses.                                                                                                                                                                                                                                                                                                                                                                                                    | measure |
 
 ### Phase 1: capacity endpoint on workers
 
@@ -59,14 +59,14 @@ other routes.
 ```jsonc
 {
   "protocol": 1,
-  "accepting": true,            // false: draining, low disk, or at limit
-  "reason": null,               // short text when not accepting
-  "running": 1,                 // threads holding an agent session, subagents included
+  "accepting": true, // false: draining, low disk, or at limit
+  "reason": null, // short text when not accepting
+  "running": 1, // threads holding an agent session, subagents included
   "maxRunning": 2,
   "cpu": { "cores": 4, "load1": 0.4 },
   "memory": { "availableBytes": 3.1e9, "totalBytes": 6.1e9 },
   "disk": { "offloadFreeBytes": 4.2e10 },
-  "providers": { "claudeAgent": "ready", "codex": "missing" }
+  "providers": { "claudeAgent": "ready", "codex": "missing" },
 }
 ```
 
@@ -116,12 +116,12 @@ Pipeline for `hostId: "auto"`:
    `maxRunning` from the sender's config.
 6. **Try in order.** Attempt the best machine and classify any failure:
 
-| Failure | Action |
-|---|---|
-| Connection refused or reset before a response | Next machine; trip its breaker |
-| 503 `offload_*` | Next machine |
-| Timeout after the upload was sent | Retry the same machine once (safe after Phase 2), then report |
-| 401, 413, malformed, or any other 4xx | Stop and report; another machine will not help |
+| Failure                                       | Action                                                        |
+| --------------------------------------------- | ------------------------------------------------------------- |
+| Connection refused or reset before a response | Next machine; trip its breaker                                |
+| 503 `offload_*`                               | Next machine                                                  |
+| Timeout after the upload was sent             | Retry the same machine once (safe after Phase 2), then report |
+| 401, 413, malformed, or any other 4xx         | Stop and report; another machine will not help                |
 
 7. **One pick at a time.** Keep the serialized pick and the in-memory `placing` counter from
    `d1faa5c`. The snapshot bundle is made once and reused across attempts.
@@ -134,12 +134,12 @@ Codex ready", "No machine answered. Check that they are awake and on Tailscale."
 
 ### Phase 4: UI (needs explicit approval under AGENTS.md)
 
-| Change | Where |
-|---|---|
-| "Auto" as the first machine choice, the default when there are 2 or more machines; remember the last pick | `OffloadDialog.tsx` |
-| Load beside each machine: "Claire · 1/2 busy", "rukkan · offline" | same picker, using the probe cache through `offload.list` |
-| Success toast names the machine and why it was chosen | `OffloadDialog.tsx` |
-| Optional: load badges per machine in the sidebar | `OffloadSidebarSection.tsx` |
+| Change                                                                                                    | Where                                                     |
+| --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| "Auto" as the first machine choice, the default when there are 2 or more machines; remember the last pick | `OffloadDialog.tsx`                                       |
+| Load beside each machine: "Claire · 1/2 busy", "rukkan · offline"                                         | same picker, using the probe cache through `offload.list` |
+| Success toast names the machine and why it was chosen                                                     | `OffloadDialog.tsx`                                       |
+| Optional: load badges per machine in the sidebar                                                          | `OffloadSidebarSection.tsx`                               |
 
 Use the existing `Select` and toast components and `text-ui*` sizes. Nothing new from scratch.
 
@@ -158,13 +158,13 @@ to reason about.
 
 ## Tests
 
-| Layer | Cases |
-|---|---|
-| `DatabaseLifecycleLock` | Owner pid equals own pid with another token: recovered. Different `bootId`: recovered. Same boot with a live other pid: still locked. Old owner file without `bootId`: today's behavior. |
-| Balancer (pure) | Ranking, weights, ties, filters (provider, disk, accepting), breaker backoff and reset, failure classification table |
-| Sender integration | `makeOffloadClient` takes an injected `fetch` and tailnet check (a test seam only, with production defaults unchanged). Two fake workers: full → next; refused → next and breaker trips; timeout → same machine retried once; 401 → stop; old worker without `/capacity` → chats fallback |
-| Worker routes | Capacity counts subagents and approvals. A full worker returns 503 before unpacking. A repeated id returns the same `threadId` and leaves the workspace alone. |
-| Test hygiene | Temp dirs and servers per file; nothing order-dependent (AGENTS.md test isolation) |
+| Layer                   | Cases                                                                                                                                                                                                                                                                                     |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DatabaseLifecycleLock` | Owner pid equals own pid with another token: recovered. Different `bootId`: recovered. Same boot with a live other pid: still locked. Old owner file without `bootId`: today's behavior.                                                                                                  |
+| Balancer (pure)         | Ranking, weights, ties, filters (provider, disk, accepting), breaker backoff and reset, failure classification table                                                                                                                                                                      |
+| Sender integration      | `makeOffloadClient` takes an injected `fetch` and tailnet check (a test seam only, with production defaults unchanged). Two fake workers: full → next; refused → next and breaker trips; timeout → same machine retried once; 401 → stop; old worker without `/capacity` → chats fallback |
+| Worker routes           | Capacity counts subagents and approvals. A full worker returns 503 before unpacking. A repeated id returns the same `threadId` and leaves the workspace alone.                                                                                                                            |
+| Test hygiene            | Temp dirs and servers per file; nothing order-dependent (AGENTS.md test isolation)                                                                                                                                                                                                        |
 
 Checks before merge: `bun run fmt:check`, `bun run lint`, `bun run typecheck`, and the server
 and contracts Vitest suites through `bun run test`.
@@ -188,12 +188,12 @@ and contracts Vitest suites through `bun run test`.
 
 ## Risks
 
-| Risk | Mitigation |
-|---|---|
-| Per-agent memory is a guess | Measure in step 0.4; workers can override with the env var |
-| Many parallel agents on one Claude login hit rate limits | CLIProxy fails over between logins; watch its usage rows in Synara |
-| Agents on rukkan compete with the NAS and proxy | weight 2, a conservative limit, and the unit's existing `OOMScoreAdjust=200` |
-| A repeated id hides a real conflict | The id is 12 random hex characters from the sender; repeats only come from retries |
+| Risk                                                                 | Mitigation                                                                                         |
+| -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Per-agent memory is a guess                                          | Measure in step 0.4; workers can override with the env var                                         |
+| Many parallel agents on one Claude login hit rate limits             | CLIProxy fails over between logins; watch its usage rows in Synara                                 |
+| Agents on rukkan compete with the NAS and proxy                      | weight 2, a conservative limit, and the unit's existing `OOMScoreAdjust=200`                       |
+| A repeated id hides a real conflict                                  | The id is 12 random hex characters from the sender; repeats only come from retries                 |
 | Lock change weakens protection against two processes on one database | The new rules only declare an owner dead when it provably is (same pid as us, or a different boot) |
 
 ## Open decisions
