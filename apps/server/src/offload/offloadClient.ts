@@ -7,11 +7,13 @@ import path from "node:path";
 
 import {
   OFFLOAD_AUTO_HOST_ID,
+  OffloadCapacity,
   OffloadChat,
   OffloadChatsResponse,
   type OffloadActInput,
   type OffloadChatsResult,
   type OffloadJob,
+  type OffloadPlacement,
   type OffloadReceiveMeta,
   type OffloadStartInput,
 } from "@synara/contracts";
@@ -25,8 +27,25 @@ import {
   OffloadError,
   repoRoot,
 } from "./offloadGit.ts";
-import { chooseHost, countBusyChats, hostLimits, type HostLoad } from "./offloadBalancer.ts";
-import { platformForUrl, readTailnetPlatforms } from "./tailnetPlatforms.ts";
+import {
+  classifyFetchError,
+  countBusyChats,
+  describeSkipped,
+  HostBreaker,
+  type HostLoad,
+  hostWeight,
+  legacyMaxRunning,
+  nextStep,
+  type OffloadProviderKind,
+  rankHosts,
+  type SendFailure,
+} from "./offloadBalancer.ts";
+import {
+  onlineForUrl,
+  platformForUrl,
+  readTailnetOnline,
+  readTailnetPlatforms,
+} from "./tailnetPlatforms.ts";
 
 interface HostConfig {
   readonly id: string;
@@ -34,13 +53,14 @@ interface HostConfig {
   readonly url: string;
   readonly secret: string;
   readonly workspace?: { readonly environmentId: string };
-  /** Agents this machine may run at once for "auto" placement. Defaults to 2. */
-  readonly maxRunning?: number;
-  /** Higher means less preferred for "auto" placement. Defaults to 1. */
+  /** Higher means less preferred for automatic placement. Defaults to 1. */
   readonly weight?: number;
+  /** Only for machines too old to report their own limit. Defaults to 2. */
+  readonly maxRunning?: number;
 }
 const decodeChats = Schema.decodeUnknownSync(OffloadChatsResponse);
 const decodeChat = Schema.decodeUnknownSync(OffloadChat);
+const decodeCapacity = Schema.decodeUnknownSync(OffloadCapacity);
 
 type StoredJob = OffloadJob & { readonly root: string };
 
@@ -60,27 +80,54 @@ export function assertTailnetUrl(value: string): URL {
   return url;
 }
 
-async function request(host: HostConfig, pathname: string, init: RequestInit, timeoutMs: number) {
+/** A failed request to one machine, sorted by what the sender may do next. */
+export class OffloadHostError extends OffloadError {
+  constructor(
+    message: string,
+    readonly failure: SendFailure,
+    readonly status?: number,
+  ) {
+    super(message);
+  }
+}
+
+export type OffloadFetch = (url: URL, init: RequestInit) => Promise<Response>;
+
+async function request(
+  host: HostConfig,
+  pathname: string,
+  init: RequestInit,
+  timeoutMs: number,
+  fetcher: OffloadFetch = fetch,
+) {
   const url = new URL(pathname, assertTailnetUrl(host.url));
   let response: Response;
   try {
-    response = await fetch(url, {
+    response = await fetcher(url, {
       ...init,
       redirect: "error",
       headers: { ...init.headers, authorization: `Bearer ${host.secret}` },
       signal: AbortSignal.timeout(timeoutMs),
     });
-  } catch {
-    throw new OffloadError(
+  } catch (error) {
+    throw new OffloadHostError(
       `${host.label} did not respond. Check that it is awake and on Tailscale.`,
+      classifyFetchError(error),
     );
   }
   if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as { error?: unknown } | null;
-    throw new OffloadError(
+    const body = (await response.json().catch(() => null)) as {
+      error?: unknown;
+      code?: unknown;
+    } | null;
+    const refused =
+      response.status === 503 && typeof body?.code === "string" && body.code.startsWith("offload_");
+    throw new OffloadHostError(
       typeof body?.error === "string"
         ? `${host.label}: ${body.error}`
         : `${host.label} refused the request (${response.status}).`,
+      refused ? "refused" : "rejected",
+      response.status,
     );
   }
   return response;
@@ -96,7 +143,20 @@ export function encodeFrame(meta: OffloadReceiveMeta, bundle: Uint8Array): Uint8
   return frame;
 }
 
-export function makeOffloadClient(baseDir: string) {
+export interface OffloadClientDeps {
+  /** Test seam; production uses the global fetch. */
+  readonly fetch?: OffloadFetch;
+  /** Test seam; production asks Tailscale. */
+  readonly readOnline?: () => Promise<ReadonlyMap<string, boolean>>;
+  readonly now?: () => number;
+}
+
+export function makeOffloadClient(baseDir: string, deps: OffloadClientDeps = {}) {
+  const fetcher = deps.fetch ?? fetch;
+  const readOnline = deps.readOnline ?? readTailnetOnline;
+  const now = deps.now ?? Date.now;
+  const call = (host: HostConfig, pathname: string, init: RequestInit, timeoutMs: number) =>
+    request(host, pathname, init, timeoutMs, fetcher);
   const jobsFile = path.join(baseDir, "offload-jobs.json");
   const hosts = () => readJson<HostConfig[]>(path.join(baseDir, "offload-hosts.json"), []);
   const jobs = () => readJson<StoredJob[]>(jobsFile, []);
@@ -116,52 +176,6 @@ export function makeOffloadClient(baseDir: string) {
     if (!host) throw new OffloadError("That machine is not set up for Offload.");
     return host;
   };
-  // Agents handed to a machine but not yet visible in its chat list, per machine.
-  const placing = new Map<string, number>();
-  let picking: Promise<unknown> = Promise.resolve();
-  const probeLoad = async (host: HostConfig): Promise<HostLoad | null> => {
-    try {
-      const response = await request(host, "/api/offload/chats", { method: "GET" }, 6_000);
-      const { chats } = decodeChats(await response.json());
-      return {
-        id: host.id,
-        busy: countBusyChats(chats) + (placing.get(host.id) ?? 0),
-        ...hostLimits(host),
-      };
-    } catch {
-      return null;
-    }
-  };
-  /** Resolves a named machine, or for "auto" the least loaded one that answers and has room. */
-  const placeHost = (hostId: string): Promise<{ host: HostConfig; release: () => void }> => {
-    if (hostId !== OFFLOAD_AUTO_HOST_ID)
-      return findHost(hostId).then((host) => ({ host, release: () => undefined }));
-    // One pick at a time, so two quick starts cannot both see the same free slot.
-    const pick = picking.then(async () => {
-      const configured = await hosts();
-      const loads = (await Promise.all(configured.map(probeLoad))).filter(
-        (load): load is HostLoad => load !== null,
-      );
-      const id = chooseHost(loads);
-      if (!id)
-        throw new OffloadError(
-          loads.length === 0
-            ? "No machine answered. Check that they are awake and on Tailscale."
-            : "Every machine is at its limit of running agents. Try again when one finishes.",
-        );
-      placing.set(id, (placing.get(id) ?? 0) + 1);
-      return {
-        host: configured.find((entry) => entry.id === id)!,
-        release: () => {
-          const left = (placing.get(id) ?? 1) - 1;
-          if (left > 0) placing.set(id, left);
-          else placing.delete(id);
-        },
-      };
-    });
-    picking = pick.catch(() => undefined);
-    return pick;
-  };
   const withTemp = async <T>(run: (file: string) => Promise<T>) => {
     const dir = await mkdtemp(path.join(tmpdir(), "synara-offload-"));
     try {
@@ -169,6 +183,166 @@ export function makeOffloadClient(baseDir: string) {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  };
+
+  const breaker = new HostBreaker();
+  // Sends this Mac has started but each machine may not count yet, per machine.
+  const placing = new Map<string, number>();
+  const reserve = (hostId: string) => {
+    placing.set(hostId, (placing.get(hostId) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const left = (placing.get(hostId) ?? 1) - 1;
+      if (left > 0) placing.set(hostId, left);
+      else placing.delete(hostId);
+    };
+  };
+  let planning: Promise<unknown> = Promise.resolve();
+
+  /** One machine's load, or why it was passed over. Older machines fall back to their chats. */
+  const probe = async (host: HostConfig): Promise<HostLoad | { hostId: string; why: string }> => {
+    const base = { id: host.id, label: host.label, weight: hostWeight(host) };
+    const pending = placing.get(host.id) ?? 0;
+    try {
+      const response = await call(host, "/api/offload/capacity", { method: "GET" }, 3_000);
+      const capacity = decodeCapacity(await response.json());
+      breaker.succeed(host.id);
+      const { availableBytes, totalBytes } = capacity.memory;
+      return {
+        ...base,
+        busy: capacity.running + pending,
+        maxRunning: capacity.maxRunning,
+        accepting: capacity.accepting,
+        reason: capacity.reason,
+        providers: capacity.providers,
+        freeBytes: capacity.disk.offloadFreeBytes,
+        ...(totalBytes > 0 ? { memoryPressure: 1 - availableBytes / totalBytes } : {}),
+      };
+    } catch (capacityError) {
+      let error = capacityError;
+      if (error instanceof OffloadHostError && error.status === 404) {
+        try {
+          const response = await call(host, "/api/offload/chats", { method: "GET" }, 6_000);
+          const { chats } = decodeChats(await response.json());
+          breaker.succeed(host.id);
+          return {
+            ...base,
+            busy: countBusyChats(chats) + pending,
+            maxRunning: legacyMaxRunning(host),
+            accepting: true,
+            reason: null,
+          };
+        } catch (legacyError) {
+          error = legacyError;
+        }
+      }
+      if (error instanceof OffloadHostError && error.failure === "rejected")
+        return { hostId: host.id, why: `refused (${error.status ?? "error"})` };
+      breaker.fail(host.id, now());
+      return { hostId: host.id, why: "did not answer" };
+    }
+  };
+
+  /** Ranks the machines that can take this work; every other machine comes with a reason. */
+  const plan = async (need: { provider: OffloadProviderKind; bundleBytes: number }) => {
+    const [configured, online] = await Promise.all([hosts(), readOnline()]);
+    if (configured.length === 0) throw new OffloadError("No machines are set up for Offload.");
+    const skipped: { hostId: string; why: string }[] = [];
+    const candidates: HostConfig[] = [];
+    for (const host of configured) {
+      const wait = breaker.waitMs(host.id, now());
+      if (!onlineForUrl(online, host.url)) skipped.push({ hostId: host.id, why: "offline" });
+      else if (wait > 0)
+        skipped.push({
+          hostId: host.id,
+          why: `failed recently, retrying in ${Math.ceil(wait / 1000)}s`,
+        });
+      else candidates.push(host);
+    }
+    const loads: HostLoad[] = [];
+    for (const result of await Promise.all(candidates.map(probe)))
+      if ("hostId" in result) skipped.push(result);
+      else loads.push(result);
+    const ranked = rankHosts(loads, need);
+    return {
+      configured,
+      ranked: ranked.ranked,
+      skipped: [...skipped, ...ranked.skipped],
+      labels: new Map(configured.map((host) => [host.id, host.label])),
+    };
+  };
+
+  /** Sends to one machine, retrying once when the first try may or may not have arrived. */
+  const sendTo = async (host: HostConfig, body: Uint8Array<ArrayBuffer>) => {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        const response = await call(
+          host,
+          "/api/offload/receive",
+          { method: "POST", body, headers: { "content-type": "application/octet-stream" } },
+          600_000,
+        );
+        breaker.succeed(host.id);
+        return ((await response.json()) as { threadId: string }).threadId;
+      } catch (error) {
+        if (!(error instanceof OffloadHostError)) throw error;
+        if (nextStep(error.failure, attempt) === "retry-same") continue;
+        if (error.failure === "unreachable" || error.failure === "ambiguous")
+          breaker.fail(host.id, now());
+        throw error;
+      }
+    }
+  };
+
+  /** Delivers to the named machine, or for "auto" to the best one that accepts. */
+  const deliver = async (
+    hostId: string,
+    body: Uint8Array<ArrayBuffer>,
+    need: { provider: OffloadProviderKind; bundleBytes: number },
+  ): Promise<{ host: HostConfig; threadId: string; placement?: OffloadPlacement }> => {
+    if (hostId !== OFFLOAD_AUTO_HOST_ID) {
+      const host = await findHost(hostId);
+      return { host, threadId: await sendTo(host, body) };
+    }
+    // Plans run one at a time and hold a slot on their first choice before the next plan reads
+    // the loads, so two quick starts do not both take the same free slot.
+    const planned = planning.then(async () => {
+      const result = await plan(need);
+      const first = result.ranked[0];
+      return { ...result, releaseFirst: first ? reserve(first.id) : () => undefined };
+    });
+    planning = planned.catch(() => undefined);
+    const { configured, ranked, skipped, labels, releaseFirst } = await planned;
+    const failed: { hostId: string; why: string }[] = [];
+    try {
+      for (const [index, load] of ranked.entries()) {
+        const host = configured.find((entry) => entry.id === load.id)!;
+        const release = index === 0 ? releaseFirst : reserve(load.id);
+        try {
+          const threadId = await sendTo(host, body);
+          const reason = `${failed.length ? "next best" : "most room"}: ${load.busy}/${load.maxRunning} busy`;
+          return { host, threadId, placement: { reason, skipped: [...skipped, ...failed] } };
+        } catch (error) {
+          if (!(error instanceof OffloadHostError) || error.failure === "rejected") throw error;
+          failed.push({
+            hostId: host.id,
+            why:
+              error.failure === "refused"
+                ? error.message.replace(`${host.label}: `, "")
+                : "did not answer",
+          });
+        } finally {
+          release();
+        }
+      }
+    } finally {
+      releaseFirst();
+    }
+    throw new OffloadError(
+      `No machine can take this now: ${describeSkipped([...skipped, ...failed], labels)}.`,
+    );
   };
 
   return {
@@ -185,58 +359,48 @@ export function makeOffloadClient(baseDir: string) {
     },
     start: (input: OffloadStartInput): Promise<OffloadJob> =>
       withTemp(async (bundle) => {
-        const placed = await placeHost(input.hostId);
-        const host = placed.host;
+        const id = randomBytes(6).toString("hex");
+        const { root, skipped } = await createSnapshot(input.cwd, id, bundle);
         try {
-          const id = randomBytes(6).toString("hex");
-          const { root, skipped } = await createSnapshot(input.cwd, id, bundle);
-          try {
-            if ((await stat(bundle)).size > OFFLOAD_MAX_BUNDLE_BYTES)
-              throw new OffloadError("This project is over the 200 MB Offload limit.");
-            const meta: OffloadReceiveMeta = {
-              id,
-              name:
-                path
-                  .basename(root)
-                  .replace(/[^A-Za-z0-9._-]+/g, "-")
-                  .replace(/^\.+/, "")
-                  .slice(0, 80) || "project",
-              prompt: input.prompt,
-              modelSelection: input.modelSelection,
-              runtimeMode: "approval-required",
-            };
-            const body = encodeFrame(meta, await readFile(bundle));
-            const response = await request(
-              host,
-              "/api/offload/receive",
-              {
-                method: "POST",
-                body,
-                headers: { "content-type": "application/octet-stream" },
-              },
-              600_000,
-            );
-            const { threadId } = (await response.json()) as { threadId: string };
-            const job: StoredJob = {
-              id,
-              hostId: host.id,
-              hostLabel: host.label,
-              url: new URL(`/${encodeURIComponent(threadId)}`, host.url).href,
-              title: input.prompt.split("\n")[0]!.slice(0, 80),
-              createdAt: new Date().toISOString(),
-              skipped,
-              branch: null,
-              root,
-              ...(input.sourceThreadId ? { sourceThreadId: input.sourceThreadId } : {}),
-            };
-            await updateJobs((current) => [...current, job]);
-            return publicJob(job);
-          } catch (error) {
-            await dropSnapshot(root, id);
-            throw error;
-          }
-        } finally {
-          placed.release();
+          const bundleBytes = (await stat(bundle)).size;
+          if (bundleBytes > OFFLOAD_MAX_BUNDLE_BYTES)
+            throw new OffloadError("This project is over the 200 MB Offload limit.");
+          const meta: OffloadReceiveMeta = {
+            id,
+            name:
+              path
+                .basename(root)
+                .replace(/[^A-Za-z0-9._-]+/g, "-")
+                .replace(/^\.+/, "")
+                .slice(0, 80) || "project",
+            prompt: input.prompt,
+            modelSelection: input.modelSelection,
+            runtimeMode: "approval-required",
+          };
+          const body = encodeFrame(meta, await readFile(bundle));
+          const provider = input.modelSelection.provider as OffloadProviderKind;
+          const { host, threadId, placement } = await deliver(input.hostId, body, {
+            provider,
+            bundleBytes,
+          });
+          const job: StoredJob = {
+            id,
+            hostId: host.id,
+            hostLabel: host.label,
+            url: new URL(`/${encodeURIComponent(threadId)}`, host.url).href,
+            title: input.prompt.split("\n")[0]!.slice(0, 80),
+            createdAt: new Date().toISOString(),
+            skipped,
+            branch: null,
+            root,
+            ...(input.sourceThreadId ? { sourceThreadId: input.sourceThreadId } : {}),
+            ...(placement ? { placement } : {}),
+          };
+          await updateJobs((current) => [...current, job]);
+          return publicJob(job);
+        } catch (error) {
+          await dropSnapshot(root, id);
+          throw error;
         }
       }),
     chats: async (): Promise<OffloadChatsResult> => {
@@ -253,7 +417,7 @@ export function makeOffloadClient(baseDir: string) {
               ...(platform ? { platform } : {}),
             };
             try {
-              const response = await request(host, "/api/offload/chats", { method: "GET" }, 6_000);
+              const response = await call(host, "/api/offload/chats", { method: "GET" }, 6_000);
               const { chats } = decodeChats(await response.json());
               return { id, label, url, ...details, error: null, chats };
             } catch (error) {
@@ -266,7 +430,7 @@ export function makeOffloadClient(baseDir: string) {
       };
     },
     chat: async (hostId: string, threadId: string): Promise<OffloadChat> => {
-      const response = await request(
+      const response = await call(
         await findHost(hostId),
         `/api/offload/chat/${encodeURIComponent(threadId)}`,
         { method: "GET" },
@@ -275,7 +439,7 @@ export function makeOffloadClient(baseDir: string) {
       return decodeChat(await response.json());
     },
     act: async (input: OffloadActInput) => {
-      await request(
+      await call(
         await findHost(input.hostId),
         `/api/offload/chat/${encodeURIComponent(input.threadId)}`,
         {
@@ -292,7 +456,7 @@ export function makeOffloadClient(baseDir: string) {
         const root = await repoRoot(cwd);
         const job = (await jobs()).find((entry) => entry.id === id && entry.root === root);
         if (!job) throw new OffloadError("That offload does not belong to this project.");
-        const response = await request(
+        const response = await call(
           await findHost(job.hostId),
           `/api/offload/result/${id}`,
           { method: "GET" },

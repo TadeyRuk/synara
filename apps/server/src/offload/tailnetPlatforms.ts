@@ -44,23 +44,60 @@ export function platformForUrl(
   }
 }
 
-let cached: { readonly at: number; readonly platforms: Map<string, AccountHostPlatform> } | null =
-  null;
+/** Which tailnet machines Tailscale currently reports online, by MagicDNS name. */
+export function parseTailnetOnline(json: unknown): Map<string, boolean> {
+  const online = new Map<string, boolean>();
+  if (json === null || typeof json !== "object") return online;
+  const status = json as { Self?: unknown; Peer?: unknown };
+  const peers =
+    status.Peer !== null && typeof status.Peer === "object" ? Object.values(status.Peer) : [];
+  for (const node of [status.Self, ...peers]) {
+    if (node === null || typeof node !== "object") continue;
+    const { DNSName, Online } = node as { DNSName?: unknown; Online?: unknown };
+    if (typeof DNSName !== "string" || !DNSName || typeof Online !== "boolean") continue;
+    online.set(normalizeDnsName(DNSName), Online);
+  }
+  // This machine is online whenever it can ask.
+  const self = status.Self as { DNSName?: unknown } | undefined;
+  if (typeof self?.DNSName === "string" && self.DNSName)
+    online.set(normalizeDnsName(self.DNSName), true);
+  return online;
+}
 
-/** Best effort: an empty map when Tailscale is missing, stopped or slow. */
-export async function readTailnetPlatforms(): Promise<ReadonlyMap<string, AccountHostPlatform>> {
-  if (cached && Date.now() - cached.at < CACHE_MS) return cached.platforms;
-  let platforms = new Map<string, AccountHostPlatform>();
+/** False only when Tailscale says the machine behind the URL is offline; unknown counts as online. */
+export function onlineForUrl(online: ReadonlyMap<string, boolean>, url: string): boolean {
+  try {
+    return online.get(normalizeDnsName(new URL(url).hostname)) !== false;
+  } catch {
+    return true;
+  }
+}
+
+/** Online status changes, so it is reused for seconds, not minutes. */
+const ONLINE_CACHE_MS = 15_000;
+let cached: { readonly at: number; readonly status: unknown } | null = null;
+
+/** Best effort: null when Tailscale is missing, stopped or slow. Misses are cached too. */
+async function readTailnetStatus(maxAgeMs: number): Promise<unknown> {
+  if (cached && Date.now() - cached.at < maxAgeMs) return cached.status;
+  let status: unknown = null;
   try {
     const result = await runProcess("tailscale", ["status", "--json"], {
       timeoutMs: 3_000,
       outputMode: "truncate",
     });
-    platforms = parseTailnetPlatforms(JSON.parse(result.stdout));
+    status = JSON.parse(result.stdout);
   } catch {
-    // Leave the icons out rather than fail the host list.
+    // Callers treat a missing status as "nothing known".
   }
-  // Cache misses too, so a machine without Tailscale is not probed on every poll.
-  cached = { at: Date.now(), platforms };
-  return platforms;
+  cached = { at: Date.now(), status };
+  return status;
+}
+
+export async function readTailnetPlatforms(): Promise<ReadonlyMap<string, AccountHostPlatform>> {
+  return parseTailnetPlatforms(await readTailnetStatus(CACHE_MS));
+}
+
+export async function readTailnetOnline(): Promise<ReadonlyMap<string, boolean>> {
+  return parseTailnetOnline(await readTailnetStatus(ONLINE_CACHE_MS));
 }

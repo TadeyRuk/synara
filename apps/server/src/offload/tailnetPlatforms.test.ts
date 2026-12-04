@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { parseTailnetPlatforms, platformForUrl } from "./tailnetPlatforms.ts";
+import {
+  onlineForUrl,
+  parseTailnetOnline,
+  parseTailnetPlatforms,
+  platformForUrl,
+} from "./tailnetPlatforms.ts";
 
 const STATUS = {
   Self: { DNSName: "macbook-air-m1.tail0000.ts.net.", OS: "macOS" },
@@ -40,5 +45,32 @@ describe("platformForUrl", () => {
   it("is undefined for unknown machines and malformed URLs", () => {
     expect(platformForUrl(platforms, "https://claire.tail0000.ts.net:8445")).toBeUndefined();
     expect(platformForUrl(platforms, "not a url")).toBeUndefined();
+  });
+});
+
+describe("parseTailnetOnline", () => {
+  const online = parseTailnetOnline({
+    Self: { DNSName: "macbook-air-m1.tail0000.ts.net.", Online: false },
+    Peer: {
+      a: { DNSName: "rukkan-tether.tail0000.ts.net.", Online: true },
+      b: { DNSName: "claire.tail0000.ts.net.", Online: false },
+      c: { DNSName: "iphone-13.tail0000.ts.net." },
+    },
+  });
+
+  it("reads each peer's Online flag and always counts this machine as online", () => {
+    expect(Object.fromEntries(online)).toEqual({
+      "macbook-air-m1.tail0000.ts.net": true,
+      "rukkan-tether.tail0000.ts.net": true,
+      "claire.tail0000.ts.net": false,
+    });
+  });
+
+  it("treats a machine as offline only when Tailscale says so", () => {
+    expect(onlineForUrl(online, "https://Claire.tail0000.ts.net:8445")).toBe(false);
+    expect(onlineForUrl(online, "https://rukkan-tether.tail0000.ts.net:8446")).toBe(true);
+    expect(onlineForUrl(online, "https://iphone-13.tail0000.ts.net")).toBe(true);
+    expect(onlineForUrl(online, "https://unknown.tail0000.ts.net")).toBe(true);
+    expect(onlineForUrl(new Map(), "not a url")).toBe(true);
   });
 });
