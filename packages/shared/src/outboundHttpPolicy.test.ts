@@ -5,6 +5,7 @@ import {
   assertOutboundUrlAllowed,
   assertPublicIpAddress,
   isBenchmarkIpAddress,
+  isTailnetIpAddress,
   isPublicIpAddress,
   normalizeOutboundOrigin,
   OutboundPolicyError,
@@ -103,5 +104,20 @@ describe("isBenchmarkIpAddress", () => {
     expect(isPublicIpAddress("198.18.0.1")).toBe(false);
     expect(() => assertPublicIpAddress("198.18.0.1")).toThrowError(OutboundPolicyError);
     expect(() => assertPublicIpAddress("198.19.255.255")).toThrowError(/private/u);
+  });
+});
+
+describe("isTailnetIpAddress", () => {
+  it("accepts Tailscale device addresses only", () => {
+    expect(isTailnetIpAddress("100.64.0.1")).toBe(true);
+    expect(isTailnetIpAddress("100.86.76.113")).toBe(true);
+    expect(isTailnetIpAddress("100.127.255.254")).toBe(true);
+    expect(isTailnetIpAddress("fd7a:115c:a1e0::d833:4c71")).toBe(true);
+    expect(isTailnetIpAddress("100.128.0.1")).toBe(false);
+    expect(isTailnetIpAddress("10.0.0.1")).toBe(false);
+    expect(isTailnetIpAddress("192.168.1.1")).toBe(false);
+    expect(isTailnetIpAddress("127.0.0.1")).toBe(false);
+    expect(isTailnetIpAddress("fd00::1")).toBe(false);
+    expect(isTailnetIpAddress("rukkan.example.ts.net")).toBe(false);
   });
 });

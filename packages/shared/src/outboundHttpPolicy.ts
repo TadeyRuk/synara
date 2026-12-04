@@ -107,6 +107,19 @@ export function isBenchmarkIpAddress(address: string): boolean {
   return Net.isIP(address) === 4 && benchmarkAddresses.check(address, "ipv4");
 }
 
+// Tailscale assigns devices 100.64.0.0/10 (shared address space) and fd7a:115c:a1e0::/48.
+const tailnetAddresses = new Net.BlockList();
+tailnetAddresses.addSubnet("100.64.0.0", 10, "ipv4");
+tailnetAddresses.addSubnet("fd7a:115c:a1e0::", 48, "ipv6");
+
+/** A Tailscale device address, for services that opt in to reaching the user's own tailnet. */
+export function isTailnetIpAddress(address: string): boolean {
+  const family = Net.isIP(address);
+  if (family === 4) return tailnetAddresses.check(address, "ipv4");
+  if (family === 6) return tailnetAddresses.check(address, "ipv6");
+  return false;
+}
+
 function isExactLoopbackHostname(hostname: string, allowIpv4Subnet = false): boolean {
   return (
     hostname === "localhost" ||

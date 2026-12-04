@@ -14,6 +14,7 @@ import {
   assertJsonWithinLimits,
   assertOutboundUrlAllowed,
   assertPublicIpAddress,
+  isTailnetIpAddress,
   isBenchmarkIpAddress,
   normalizeOutboundOrigin,
   stripOutboundSensitiveHeaders,
@@ -60,6 +61,11 @@ export interface OutboundHttpPolicy {
    * modes (Clash/Mihomo, Surge) hand out for the hosts they proxy.
    */
   readonly allowBenchmarkAddressRange?: boolean;
+  /**
+   * Permits Tailscale device addresses (100.64.0.0/10, fd7a:115c:a1e0::/48) over HTTPS, for a
+   * user-configured destination on their own tailnet. Every other private range stays blocked.
+   */
+  readonly allowTailnetAddressRange?: boolean;
 }
 
 export interface OutboundHttpRequest {
@@ -290,6 +296,7 @@ async function resolvePinnedAddresses(
   allowLoopbackHttp: boolean | "ipv4-subnet",
   allowBenchmarkAddressRange: boolean,
   signal: AbortSignal,
+  allowTailnetAddressRange = false,
 ): Promise<ReadonlyArray<PinnedAddress>> {
   if (signal.aborted) throw abortedError(signal.reason);
   const hostname =
@@ -302,6 +309,9 @@ async function resolvePinnedAddresses(
       assertExactLoopbackIpAddress(address, allowLoopbackHttp === "ipv4-subnet");
     else if (requirePublicAddress) {
       if (allowBenchmarkAddressRange && isBenchmarkIpAddress(address)) return;
+      if (allowTailnetAddressRange && url.protocol === "https:" && isTailnetIpAddress(address)) {
+        return;
+      }
       assertPublicIpAddress(address);
     }
   };
@@ -378,6 +388,7 @@ async function requestHop(input: {
   readonly requirePublicAddress: boolean;
   readonly allowLoopbackHttp: boolean | "ipv4-subnet";
   readonly allowBenchmarkAddressRange: boolean;
+  readonly allowTailnetAddressRange?: boolean;
   readonly signal: AbortSignal;
   readonly stopReadingAfter?: (chunk: Uint8Array, headers: Headers) => boolean;
 }): Promise<OutboundHttpResponse> {
@@ -387,6 +398,7 @@ async function requestHop(input: {
     input.allowLoopbackHttp,
     input.allowBenchmarkAddressRange,
     input.signal,
+    input.allowTailnetAddressRange === true,
   );
 
   return await new Promise<OutboundHttpResponse>((resolve, reject) => {
@@ -571,6 +583,7 @@ export class OutboundHttpClient {
           requirePublicAddress: policy.requirePublicAddress ?? true,
           allowLoopbackHttp,
           allowBenchmarkAddressRange: policy.allowBenchmarkAddressRange === true,
+          allowTailnetAddressRange: policy.allowTailnetAddressRange === true,
           signal: controller.signal,
           ...(input.stopReadingAfter ? { stopReadingAfter: input.stopReadingAfter } : {}),
         });

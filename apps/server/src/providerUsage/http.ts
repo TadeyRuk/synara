@@ -41,6 +41,8 @@ export async function fetchJson(input: {
   bodyFormat?: "json" | "form";
   timeoutMs?: number;
   allowLoopbackHttp?: boolean;
+  /** Lets a user-configured HTTPS destination on their own tailnet through (CLI proxy only). */
+  allowTailnetAddress?: boolean;
 }): Promise<FetchJsonResult> {
   const encodedBody =
     input.body === undefined
@@ -64,6 +66,7 @@ export async function fetchJson(input: {
       // are pinned to into the RFC 2544 benchmark range.
       allowBenchmarkAddressRange: true,
       ...(input.allowLoopbackHttp === true ? { allowLoopbackHttp: true } : {}),
+      ...(input.allowTailnetAddress === true ? { allowTailnetAddressRange: true } : {}),
     },
     url: input.url,
     method,

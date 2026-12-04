@@ -108,6 +108,8 @@ export const makeCliProxyUsage = (options: CliProxyUsageOptions = {}) =>
                 headers: { Authorization: `Bearer ${key}`, Accept: "application/json" },
                 timeoutMs: CLI_PROXY_REQUEST_TIMEOUT_MS,
                 allowLoopbackHttp: true,
+                // The proxy may live on another of the user's machines, reached over Tailscale.
+                allowTailnetAddress: true,
               }),
             catch: classifyThrown,
           });
