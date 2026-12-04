@@ -11,6 +11,8 @@ import {
   acquireDatabaseLifecycleLock,
   type DatabaseLifecycleLock,
   DatabaseLifecycleLockedError,
+  judgeOwnerProcess,
+  type ProcessProbe,
   releaseDatabaseLifecycleLock,
   withDatabaseLifecycleLock,
 } from "./DatabaseLifecycleLock.ts";
@@ -339,5 +341,59 @@ describe("database lifecycle lock", () => {
     if (startupExit._tag === "Failure") {
       expect(String(startupExit.cause)).toContain("DatabaseLifecycleLockedError");
     }
+  });
+});
+
+describe("judgeOwnerProcess", () => {
+  const BOOT = "11111111-1111-4111-8111-111111111111";
+  const NS = "pid:[4026531836]";
+  const probe = (over: Partial<ProcessProbe> = {}): ProcessProbe => ({
+    hostname: "host-a",
+    bootId: BOOT,
+    pidNamespace: NS,
+    signal: () => "live",
+    startTicks: () => 500,
+    ...over,
+  });
+  const owner = (over: Record<string, unknown> = {}) => ({
+    pid: 1,
+    token: randomUUID(),
+    createdAt: new Date().toISOString(),
+    hostname: "host-a",
+    bootId: BOOT,
+    pidNamespace: NS,
+    startTicks: 500,
+    ...over,
+  });
+
+  it("treats an owner from an earlier boot of this host as dead", () => {
+    expect(judgeOwnerProcess(owner({ bootId: randomUUID() }), probe())).toBe("dead");
+  });
+
+  it("does not judge an owner on another host by this host's boot or processes", () => {
+    const other = owner({ hostname: "host-b", bootId: randomUUID(), startTicks: 1 });
+    expect(judgeOwnerProcess(other, probe())).toBe("live");
+  });
+
+  it("treats a reused pid in the same namespace as dead and the same process as live", () => {
+    expect(judgeOwnerProcess(owner({ startTicks: 499 }), probe())).toBe("dead");
+    expect(judgeOwnerProcess(owner(), probe())).toBe("live");
+  });
+
+  it("keeps the signal answer for an owner in another pid namespace", () => {
+    const other = owner({ pidNamespace: "pid:[4026532001]", startTicks: 1 });
+    expect(judgeOwnerProcess(other, probe())).toBe("live");
+    expect(judgeOwnerProcess(other, probe({ signal: () => "unknown" }))).toBe("unknown");
+  });
+
+  it("keeps today's behavior for owners written before identity fields existed", () => {
+    const legacy = { pid: 1, token: randomUUID(), createdAt: new Date().toISOString() };
+    expect(judgeOwnerProcess(legacy, probe())).toBe("live");
+    expect(judgeOwnerProcess(legacy, probe({ signal: () => "dead" }))).toBe("dead");
+  });
+
+  it("keeps the signal answer when start time cannot be read", () => {
+    const unreadable = probe({ startTicks: () => undefined });
+    expect(judgeOwnerProcess(owner({ startTicks: 1 }), unreadable)).toBe("live");
   });
 });

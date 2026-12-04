@@ -1,4 +1,5 @@
-import { constants as fsConstants } from "node:fs";
+import { constants as fsConstants, readFileSync, readlinkSync } from "node:fs";
+import { hostname } from "node:os";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -14,7 +15,101 @@ type DatabaseLifecycleLockOwner = {
   readonly pid: number;
   readonly token: string;
   readonly createdAt: string;
+  /** Optional process identity (Linux), so a stale owner is told apart from a reused pid. */
+  readonly hostname?: string;
+  readonly bootId?: string;
+  readonly pidNamespace?: string;
+  readonly startTicks?: number;
 };
+
+export type OwnerProcessState = "live" | "dead" | "unknown";
+
+/** What this machine can tell about processes; injected in tests. */
+export interface ProcessProbe {
+  readonly hostname: string;
+  readonly bootId: string | undefined;
+  readonly pidNamespace: string | undefined;
+  readonly signal: (pid: number) => OwnerProcessState;
+  readonly startTicks: (pid: number) => number | undefined;
+}
+
+const readTrimmed = (file: string): string | undefined => {
+  try {
+    return readFileSync(file, "utf8").trim() || undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/** Start time in clock ticks since boot: field 22 of /proc/<pid>/stat, global across namespaces. */
+function linuxStartTicks(pid: number | "self"): number | undefined {
+  const stat = readTrimmed(`/proc/${pid}/stat`);
+  const fields = stat?.slice(stat.lastIndexOf(")") + 2).split(" ");
+  const ticks = Number(fields?.[19]);
+  return Number.isSafeInteger(ticks) && ticks >= 0 ? ticks : undefined;
+}
+
+function linuxPidNamespace(): string | undefined {
+  try {
+    return readlinkSync("/proc/self/ns/pid");
+  } catch {
+    return undefined;
+  }
+}
+
+function signalState(pid: number): OwnerProcessState {
+  try {
+    process.kill(pid, 0);
+    return "live";
+  } catch (cause) {
+    return errnoCode(cause) === "ESRCH" ? "dead" : "unknown";
+  }
+}
+
+function systemProbe(): ProcessProbe {
+  const linux = process.platform === "linux";
+  return {
+    hostname: hostname(),
+    bootId: linux ? readTrimmed("/proc/sys/kernel/random/boot_id") : undefined,
+    pidNamespace: linux ? linuxPidNamespace() : undefined,
+    signal: signalState,
+    startTicks: (pid) => (linux ? linuxStartTicks(pid) : undefined),
+  };
+}
+
+/**
+ * Whether a lock owner is still running. Only provable cases count as dead: a different boot of
+ * this same host, or a pid in our own namespace now held by a process that started at another
+ * time. An owner in another pid namespace or on another host cannot be seen from here, so it
+ * keeps the plain signal check (callers treat anything but "dead" as locked).
+ */
+export function judgeOwnerProcess(
+  owner: DatabaseLifecycleLockOwner,
+  probe: ProcessProbe,
+): OwnerProcessState {
+  const sameHost = owner.hostname !== undefined && owner.hostname === probe.hostname;
+  if (sameHost && owner.bootId && probe.bootId && owner.bootId !== probe.bootId) return "dead";
+  const state = probe.signal(owner.pid);
+  if (state !== "live" || owner.startTicks === undefined || !owner.pidNamespace) return state;
+  if (!sameHost || owner.pidNamespace !== probe.pidNamespace) return state;
+  if (probe.bootId && owner.bootId !== probe.bootId) return state;
+  const ticks = probe.startTicks(owner.pid);
+  return ticks !== undefined && ticks !== owner.startTicks ? "dead" : state;
+}
+
+function newOwner(): DatabaseLifecycleLockOwner {
+  const probe = systemProbe();
+  const startTicks = process.platform === "linux" ? linuxStartTicks("self") : undefined;
+  return {
+    pid: process.pid,
+    token: randomUUID(),
+    createdAt: new Date().toISOString(),
+    hostname: probe.hostname,
+    ...(probe.bootId ? { bootId: probe.bootId } : {}),
+    ...(probe.pidNamespace ? { pidNamespace: probe.pidNamespace } : {}),
+    ...(startTicks !== undefined ? { startTicks } : {}),
+  };
+}
 
 export type DatabaseLifecycleLock = {
   readonly dbPath: string;
@@ -87,23 +182,20 @@ async function readOwner(lockPath: string): Promise<DatabaseLifecycleLockOwner> 
     owner.pid! <= 0 ||
     typeof owner.token !== "string" ||
     !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(owner.token) ||
-    typeof owner.createdAt !== "string"
+    typeof owner.createdAt !== "string" ||
+    (owner.hostname !== undefined && typeof owner.hostname !== "string") ||
+    (owner.bootId !== undefined && typeof owner.bootId !== "string") ||
+    (owner.pidNamespace !== undefined && typeof owner.pidNamespace !== "string") ||
+    (owner.startTicks !== undefined &&
+      (!Number.isSafeInteger(owner.startTicks) || owner.startTicks < 0))
   ) {
     throw new Error("lock owner metadata is invalid");
   }
   return owner as DatabaseLifecycleLockOwner;
 }
 
-function ownerProcessState(pid: number): "live" | "dead" | "unknown" {
-  try {
-    process.kill(pid, 0);
-    return "live";
-  } catch (cause) {
-    const code = errnoCode(cause);
-    if (code === "ESRCH") return "dead";
-    return "unknown";
-  }
-}
+const ownerProcessState = (owner: DatabaseLifecycleLockOwner) =>
+  judgeOwnerProcess(owner, systemProbe());
 
 async function writeOwner(lockPath: string, owner: DatabaseLifecycleLockOwner): Promise<void> {
   if (process.platform !== "win32") await fs.chmod(lockPath, PRIVATE_DIRECTORY_MODE);
@@ -221,11 +313,7 @@ async function acquireReaperGuard(dbPath: string, lockPath: string): Promise<Rea
   const retiredPaths: string[] = [];
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const owner: DatabaseLifecycleLockOwner = {
-      pid: process.pid,
-      token: randomUUID(),
-      createdAt: new Date().toISOString(),
-    };
+    const owner = newOwner();
     if (await tryPublishOwnedDirectory(reaperPath, owner)) {
       return { path: reaperPath, owner, retiredPaths };
     }
@@ -241,7 +329,7 @@ async function acquireReaperGuard(dbPath: string, lockPath: string): Promise<Rea
         `stale-lock recovery owner is unknown: ${detail}`,
       );
     }
-    const state = ownerProcessState(existingOwner.pid);
+    const state = ownerProcessState(existingOwner);
     if (state !== "dead") {
       throw new DatabaseLifecycleLockedError(
         dbPath,
@@ -262,7 +350,7 @@ async function acquireReaperGuard(dbPath: string, lockPath: string): Promise<Rea
       const currentOwner = await readOwner(reaperPath);
       if (
         currentOwner.token !== existingOwner.token ||
-        ownerProcessState(currentOwner.pid) !== "dead"
+        ownerProcessState(currentOwner) !== "dead"
       ) {
         throw new DatabaseLifecycleLockedError(
           dbPath,
@@ -322,10 +410,7 @@ async function reapDeadOwner(
       if (errnoCode(cause) === "ENOENT") return;
       throw cause;
     }
-    if (
-      currentOwner.token !== observedOwner.token ||
-      ownerProcessState(currentOwner.pid) !== "dead"
-    ) {
+    if (currentOwner.token !== observedOwner.token || ownerProcessState(currentOwner) !== "dead") {
       throw new DatabaseLifecycleLockedError(
         dbPath,
         lockPath,
@@ -347,11 +432,7 @@ async function acquire(dbPath: string): Promise<DatabaseLifecycleLock> {
   const lockPath = `${canonicalDbPath}.lifecycle-lock`;
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const owner: DatabaseLifecycleLockOwner = {
-      pid: process.pid,
-      token: randomUUID(),
-      createdAt: new Date().toISOString(),
-    };
+    const owner = newOwner();
     const published = await tryPublishOwnedDirectory(lockPath, owner);
 
     if (!published) {
@@ -366,7 +447,7 @@ async function acquire(dbPath: string): Promise<DatabaseLifecycleLock> {
           `owner is live or unknown: ${detail}`,
         );
       }
-      const state = ownerProcessState(existingOwner.pid);
+      const state = ownerProcessState(existingOwner);
       if (state !== "dead") {
         throw new DatabaseLifecycleLockedError(
           canonicalDbPath,
