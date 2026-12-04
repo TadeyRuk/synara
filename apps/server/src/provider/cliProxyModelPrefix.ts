@@ -1,7 +1,8 @@
 // FILE: cliProxyModelPrefix.ts
 // Purpose: Routes a Claude provider instance to one CLIProxyAPI login by prefixing model ids.
 // Layer: Provider utility shared by the Claude runtime adapter and Claude text generation.
-// Exports: CLIPROXY_MODEL_PREFIX_ENV_KEY, readCliProxyModelPrefix, applyCliProxyModelPrefix,
+// Exports: CLIPROXY_MODEL_PREFIX_ENV_KEY, CLIPROXY_ACCOUNT_ENV_KEY, readCliProxyAccount,
+//   readCliProxyModelPrefix, applyCliProxyModelPrefix,
 //   stripCliProxyModelPrefix, withCliProxySmallModelEnvironment
 
 /**
@@ -10,6 +11,13 @@
  * `main/<id>`, which the proxy serves only from the login tagged `main`.
  */
 export const CLIPROXY_MODEL_PREFIX_ENV_KEY = "CLIPROXY_MODEL_PREFIX";
+
+/**
+ * Instance environment variable naming the CLIProxyAPI login (its email or credential id) that
+ * the instance's prefix routes to. The proxy does not report prefixes, so this is how the load
+ * balancer reads that login's usage for the instance.
+ */
+export const CLIPROXY_ACCOUNT_ENV_KEY = "CLIPROXY_ACCOUNT";
 
 /** Claude Code's background (small/fast) model overrides; the second is the legacy name. */
 export const CLAUDE_SMALL_MODEL_ENV_KEYS = [
@@ -25,6 +33,14 @@ export function readCliProxyModelPrefix(
 ): string | undefined {
   const prefix = environment?.[CLIPROXY_MODEL_PREFIX_ENV_KEY]?.trim();
   return prefix && CLIPROXY_MODEL_PREFIX_PATTERN.test(prefix) ? prefix : undefined;
+}
+
+/** The proxy login an instance is tied to, or undefined when none is named. */
+export function readCliProxyAccount(
+  environment: Readonly<Record<string, string | undefined>> | undefined,
+): string | undefined {
+  const account = environment?.[CLIPROXY_ACCOUNT_ENV_KEY]?.trim();
+  return account && account.length > 0 ? account : undefined;
 }
 
 /** Returns `${prefix}/${modelId}`, leaving ids that already carry the prefix unchanged. */

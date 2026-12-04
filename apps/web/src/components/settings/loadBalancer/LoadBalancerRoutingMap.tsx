@@ -340,7 +340,9 @@ function PoolBand({
   const rule =
     pool.strategy === "spread"
       ? t("settings:loadBalancer_poolRuleSpread")
-      : t("settings:loadBalancer_poolRuleFill", { percent: pool.capPercent });
+      : pool.strategy === "adaptive"
+        ? t("settings:loadBalancer_poolRuleAdaptive", { percent: pool.capPercent })
+        : t("settings:loadBalancer_poolRuleFill", { percent: pool.capPercent });
   const onLimit =
     pool.onLimit === "wait"
       ? t("settings:loadBalancer_onLimitSummaryWait")
@@ -485,7 +487,7 @@ function AccountNode({
             cap: account.cap,
           })}
           remainingPercent={account.usage ?? 0}
-          markerPercent={pool.strategy === "fill" ? account.cap : null}
+          markerPercent={pool.strategy !== "spread" ? account.cap : null}
           className="h-1"
           fillClassName={TONE_FILL_CLASS_NAME[tone]}
           markerClassName="bg-foreground/70"

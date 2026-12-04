@@ -18,8 +18,11 @@ import {
   type PoolInstanceSelection,
 } from "@synara/shared/loadBalancer";
 import { getDefaultModel } from "@synara/shared/model";
+import type { TurnWeight } from "@synara/shared/turnWeight";
 import { Cause, Effect, Layer } from "effect";
 
+import { CliProxyUsage } from "../../cliProxy/Services/CliProxyUsage.ts";
+import { cliProxyInstanceUsageSnapshots } from "../../cliProxy/instanceUsage.ts";
 import { ServerConfig } from "../../config.ts";
 import { ProviderHealth } from "../../provider/Services/ProviderHealth.ts";
 import { listProviderUsage } from "../../providerUsage/index.ts";
@@ -158,6 +161,7 @@ export const makeLoadBalancer = (options: LoadBalancerOptions) =>
       pool: LoadBalancerPool,
       settings: ServerSettings,
       excludeInstanceIds: ReadonlyArray<string>,
+      weight?: TurnWeight,
     ): Effect.Effect<PoolPick> =>
       Effect.gen(function* () {
         const [availableInstanceIds, usageByInstanceId] = yield* Effect.all([
@@ -170,6 +174,7 @@ export const makeLoadBalancer = (options: LoadBalancerOptions) =>
           usageByInstanceId,
           availableInstanceIds,
           excludeInstanceIds,
+          weight,
         });
       });
 
@@ -257,7 +262,7 @@ export const makeLoadBalancer = (options: LoadBalancerOptions) =>
           const { settings, pool } = yield* readEnabledPool(selection);
           if (!pool) return selection;
           const from = resolveModelSelectionInstanceId(selection);
-          const pick = yield* pickForPool(pool, settings, []);
+          const pick = yield* pickForPool(pool, settings, [], context?.weight);
           const logContext = {
             threadId: context?.threadId,
             source: context?.source,
@@ -296,6 +301,7 @@ export const makeLoadBalancer = (options: LoadBalancerOptions) =>
             {
               ...logContext,
               strategy: pool.strategy,
+              ...(context?.weight !== undefined ? { weight: context.weight } : {}),
               to: pick.instanceId,
               reason: pick.reason,
             },
@@ -422,13 +428,32 @@ export const LoadBalancerLive = Layer.effect(
   Effect.gen(function* () {
     const serverConfig = yield* ServerConfig;
     const serverSettings = yield* ServerSettingsService;
-    // listProviderUsage reads the shared snapshot cache; it is never asked to refresh here.
+    const cliProxyUsage = yield* CliProxyUsage;
+    // listProviderUsage reads the shared snapshot cache; it is never asked to refresh here. Accounts
+    // that run through the CLI proxy are read from the proxy's own (cached) usage instead.
     return yield* makeLoadBalancer({
       readUsage: (provider) =>
-        listProviderUsage({ provider }).pipe(
-          Effect.provideService(ServerConfig, serverConfig),
-          Effect.provideService(ServerSettingsService, serverSettings),
-        ),
+        Effect.gen(function* () {
+          const own = yield* listProviderUsage({ provider }).pipe(
+            Effect.provideService(ServerConfig, serverConfig),
+            Effect.provideService(ServerSettingsService, serverSettings),
+          );
+          const settings = yield* serverSettings.getSettings;
+          const instances = deriveProviderInstances(settings).filter(
+            (instance) => instance.driver === provider,
+          );
+          if (!settings.cliProxy.enabled || instances.length === 0) return own;
+          const proxy = yield* cliProxyUsage.get({});
+          if (proxy.status !== "ok") return own;
+          const viaProxy = cliProxyInstanceUsageSnapshots({
+            provider,
+            instances,
+            groups: proxy.providers,
+            nowIso: new Date().toISOString(),
+          });
+          const proxied = new Set(viaProxy.map((snapshot) => snapshot.instanceId));
+          return [...own.filter((snapshot) => !proxied.has(snapshot.instanceId)), ...viaProxy];
+        }),
     });
   }),
 );

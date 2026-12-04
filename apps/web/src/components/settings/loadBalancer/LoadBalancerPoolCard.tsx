@@ -166,6 +166,7 @@ export function LoadBalancerPoolCard({
             options={[
               { value: "fill", label: "settings:loadBalancer_strategyFill" },
               { value: "spread", label: "settings:loadBalancer_strategySpread" },
+              { value: "adaptive", label: "settings:loadBalancer_strategyAdaptive" },
             ]}
             onValueChange={(strategy) =>
               edit((current) => updateLoadBalancerPool(current, pool.id, { strategy }))
@@ -173,7 +174,7 @@ export function LoadBalancerPoolCard({
           />
         }
       />
-      {pool.strategy === "fill" ? (
+      {pool.strategy !== "spread" ? (
         <SettingsRow
           title="settings:loadBalancer_cap"
           description="settings:loadBalancer_capDescription"
@@ -588,7 +589,7 @@ function PoolAccountOptionsMenu({
         }
       />
       <ComposerPickerMenuPopup align="end" className="w-52 min-w-52">
-        {pool.strategy === "fill" ? (
+        {pool.strategy !== "spread" ? (
           <MenuSub>
             <MenuSubTrigger>{t("settings:loadBalancer_accountCap")}</MenuSubTrigger>
             <ComposerPickerMenuSubPopup className="min-w-44">

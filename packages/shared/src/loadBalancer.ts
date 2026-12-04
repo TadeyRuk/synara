@@ -7,6 +7,8 @@
 
 import type { LoadBalancerPool, ServerProviderUsageLimit } from "@synara/contracts";
 
+import type { TurnWeight } from "./turnWeight.ts";
+
 /** An account at or above this percent of any usage window is treated as limited. */
 export const LOAD_BALANCER_LIMITED_PERCENT = 100;
 
@@ -23,6 +25,11 @@ export interface SelectPoolInstanceInput {
   readonly availableInstanceIds: Iterable<string>;
   /** Instances never to pick, such as the account that just hit its limit. */
   readonly excludeInstanceIds?: Iterable<string> | undefined;
+  /**
+   * How heavy the request is. Only the "adaptive" strategy reads it; without one it treats the
+   * request as medium, which is the same as "fill".
+   */
+  readonly weight?: TurnWeight | undefined;
 }
 
 export interface PoolInstanceSelection {
@@ -41,7 +48,7 @@ export type PoolAccountState =
   | "receiving"
   /** Usable, under its cap, waiting its turn. */
   | "standby"
-  /** fill only: usable but at or above its cap. */
+  /** fill and adaptive only: usable but at or above its cap. */
   | "over-cap"
   /** At or above LOAD_BALANCER_LIMITED_PERCENT. */
   | "limited"
@@ -100,6 +107,10 @@ const formatPercent = (value: number | undefined) =>
  * - fill: first account in pool order below its cap (override, else pool cap); when every
  *   account is over its cap, the least used one with overCap true.
  * - spread: the least used account; ties keep pool order. Caps are ignored.
+ * - adaptive: among accounts below their cap, heavy work goes to the least used account (most
+ *   room), light work to the most used one (so the quota that is already being spent is used
+ *   up first), medium work to the first in pool order, like fill. When every account is over
+ *   its cap it behaves like fill: the least used one, with overCap true.
  */
 export function selectPoolInstance(input: SelectPoolInstanceInput): PoolInstanceSelection | null {
   const available = new Set(input.availableInstanceIds);
@@ -130,8 +141,26 @@ export function selectPoolInstance(input: SelectPoolInstanceInput): PoolInstance
     };
   }
 
-  const underCap = candidates.find((candidate) => effective(candidate) < candidate.cap);
+  const underCapAll = candidates.filter((candidate) => effective(candidate) < candidate.cap);
+  const weight = input.pool.strategy === "adaptive" ? (input.weight ?? "medium") : "medium";
+  let underCap = underCapAll[0];
+  if (underCapAll.length > 1 && weight === "heavy") {
+    underCap = underCapAll.reduce((best, candidate) =>
+      effective(candidate) < effective(best) ? candidate : best,
+    );
+  } else if (underCapAll.length > 1 && weight === "light") {
+    underCap = underCapAll.reduce((best, candidate) =>
+      effective(candidate) > effective(best) ? candidate : best,
+    );
+  }
   if (underCap) {
+    if (input.pool.strategy === "adaptive" && underCapAll.length > 1) {
+      return {
+        instanceId: underCap.instanceId,
+        reason: `${weight} request: ${formatPercent(underCap.usage)} used, cap ${underCap.cap}%`,
+        overCap: false,
+      };
+    }
     return {
       instanceId: underCap.instanceId,
       reason:
@@ -151,7 +180,7 @@ export function selectPoolInstance(input: SelectPoolInstanceInput): PoolInstance
 /**
  * One entry per pool account (pool order, duplicates removed) with the state the routing map
  * shows. "receiving" is exactly the account selectPoolInstance picks for the same input.
- * Precedence: paused > unavailable > limited > receiving > over-cap (fill only) > standby.
+ * Precedence: paused > unavailable > limited > receiving > over-cap (not spread) > standby.
  * Excluded accounts are described by their usage like any other; they just never receive.
  */
 export function describePoolAccounts(
@@ -170,7 +199,7 @@ export function describePoolAccounts(
           ? "limited"
           : selection?.instanceId === instanceId
             ? "receiving"
-            : input.pool.strategy === "fill" && (usage ?? 0) >= cap
+            : input.pool.strategy !== "spread" && (usage ?? 0) >= cap
               ? "over-cap"
               : "standby";
     return usage === undefined ? { instanceId, cap, state } : { instanceId, usage, cap, state };

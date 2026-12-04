@@ -191,7 +191,8 @@ export function makeServerRuntimeServicesLayer(
 
   // Tier 2b: the account load balancer (needs ProviderHealth) and CLI proxy usage. Kept below
   // Tier 3 so ProviderRuntimeIngestion and, later, AgentGateway can resolve the balancer.
-  const tier2b = Layer.mergeAll(LoadBalancerLive, CliProxyUsageLive).pipe(
+  const tier2b = LoadBalancerLive.pipe(
+    Layer.provideMerge(CliProxyUsageLive),
     Layer.provideMerge(tier2),
   );
 

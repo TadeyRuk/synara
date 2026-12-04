@@ -212,6 +212,66 @@ describe("selectPoolInstance", () => {
   });
 });
 
+describe("selectPoolInstance adaptive", () => {
+  const adaptivePool = (instanceIds: string[], capPercent = 85) => ({
+    instanceIds,
+    strategy: "adaptive" as const,
+    capPercent,
+  });
+  const pick = (weight: "light" | "medium" | "heavy" | undefined, used: Record<string, number>) =>
+    selectPoolInstance({
+      pool: adaptivePool(["a", "b", "c"]),
+      usageByInstanceId: usage(used),
+      availableInstanceIds: ["a", "b", "c"],
+      weight,
+    });
+
+  it("sends heavy work to the account with the most room", () => {
+    const selection = pick("heavy", { a: 50, b: 10, c: 30 });
+    expect(selection?.instanceId).toBe("b");
+    expect(selection?.reason).toBe("heavy request: 10% used, cap 85%");
+  });
+
+  it("sends light work to the busiest account that is still under its cap", () => {
+    expect(pick("light", { a: 50, b: 10, c: 90 })?.instanceId).toBe("a");
+  });
+
+  it("fills in pool order for medium work or an unknown weight", () => {
+    expect(pick("medium", { a: 50, b: 10, c: 30 })?.instanceId).toBe("a");
+    expect(pick(undefined, { a: 50, b: 10, c: 30 })?.instanceId).toBe("a");
+  });
+
+  it("never picks a limited or paused account, even for light work", () => {
+    expect(pick("light", { a: 100, b: 20, c: 10 })?.instanceId).toBe("b");
+    const paused = selectPoolInstance({
+      pool: { ...adaptivePool(["a", "b"]), accountOverrides: { a: { paused: true } } },
+      usageByInstanceId: usage({ a: 60, b: 5 }),
+      availableInstanceIds: ["a", "b"],
+      weight: "light",
+    });
+    expect(paused?.instanceId).toBe("b");
+  });
+
+  it("falls back to the least used account, marked over cap, when all are over the cap", () => {
+    const selection = pick("heavy", { a: 90, b: 86, c: 95 });
+    expect(selection).toEqual({
+      instanceId: "b",
+      reason: "all over cap: least used (86%)",
+      overCap: true,
+    });
+  });
+
+  it("keeps a single candidate's plain reason", () => {
+    const selection = selectPoolInstance({
+      pool: adaptivePool(["a", "b"]),
+      usageByInstanceId: usage({ a: 10, b: 100 }),
+      availableInstanceIds: ["a", "b"],
+      weight: "heavy",
+    });
+    expect(selection?.instanceId).toBe("a");
+  });
+});
+
 describe("selectPoolInstance account overrides", () => {
   it("never picks a paused account", () => {
     const selection = selectPoolInstance({

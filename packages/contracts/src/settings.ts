@@ -163,7 +163,9 @@ export type NewThreadDefaults = typeof NewThreadDefaults.Type;
 
 // Load balancer: spreads agents across interchangeable accounts of one provider so a single
 // account's usage limit is not burned through while others sit idle.
-export const LoadBalancerStrategy = Schema.Literals(["fill", "spread"]);
+// "adaptive" sizes each new chat's first request and sends heavy work to the account with the
+// most room, small work to one that is already partly used, and the rest down the pool in order.
+export const LoadBalancerStrategy = Schema.Literals(["fill", "spread", "adaptive"]);
 export type LoadBalancerStrategy = typeof LoadBalancerStrategy.Type;
 
 export const LoadBalancerOnLimit = Schema.Literals(["wait", "switch"]);

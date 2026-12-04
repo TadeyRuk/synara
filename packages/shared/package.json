@@ -408,6 +408,10 @@
       "types": "./src/loadBalancer.ts",
       "import": "./src/loadBalancer.ts"
     },
+    "./turnWeight": {
+      "types": "./src/turnWeight.ts",
+      "import": "./src/turnWeight.ts"
+    },
     "./providerInstances": {
       "types": "./src/providerInstances.ts",
       "import": "./src/providerInstances.ts"

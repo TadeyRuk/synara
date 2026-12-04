@@ -9,6 +9,7 @@
  * @module loadBalancer/Services/LoadBalancer
  */
 import type { LoadBalancerPool, ModelSelection } from "@synara/contracts";
+import type { TurnWeight } from "@synara/shared/turnWeight";
 import { ServiceMap } from "effect";
 import type { Effect } from "effect";
 
@@ -17,6 +18,8 @@ export interface LoadBalancerContext {
   readonly threadId?: string | undefined;
   /** Where the request came from ("agent-gateway", "new-chat", "switch-on-limit"), for logs. */
   readonly source?: string | undefined;
+  /** How heavy the chat's first request looks; only the "adaptive" strategy reads it. */
+  readonly weight?: TurnWeight | undefined;
 }
 
 export interface LoadBalancerShape {
