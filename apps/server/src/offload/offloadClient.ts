@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import {
+  OFFLOAD_AUTO_HOST_ID,
   OffloadChat,
   OffloadChatsResponse,
   type OffloadActInput,
@@ -24,6 +25,7 @@ import {
   OffloadError,
   repoRoot,
 } from "./offloadGit.ts";
+import { chooseHost, countBusyChats, hostLimits, type HostLoad } from "./offloadBalancer.ts";
 import { platformForUrl, readTailnetPlatforms } from "./tailnetPlatforms.ts";
 
 interface HostConfig {
@@ -32,6 +34,10 @@ interface HostConfig {
   readonly url: string;
   readonly secret: string;
   readonly workspace?: { readonly environmentId: string };
+  /** Agents this machine may run at once for "auto" placement. Defaults to 2. */
+  readonly maxRunning?: number;
+  /** Higher means less preferred for "auto" placement. Defaults to 1. */
+  readonly weight?: number;
 }
 const decodeChats = Schema.decodeUnknownSync(OffloadChatsResponse);
 const decodeChat = Schema.decodeUnknownSync(OffloadChat);
@@ -110,6 +116,52 @@ export function makeOffloadClient(baseDir: string) {
     if (!host) throw new OffloadError("That machine is not set up for Offload.");
     return host;
   };
+  // Agents handed to a machine but not yet visible in its chat list, per machine.
+  const placing = new Map<string, number>();
+  let picking: Promise<unknown> = Promise.resolve();
+  const probeLoad = async (host: HostConfig): Promise<HostLoad | null> => {
+    try {
+      const response = await request(host, "/api/offload/chats", { method: "GET" }, 6_000);
+      const { chats } = decodeChats(await response.json());
+      return {
+        id: host.id,
+        busy: countBusyChats(chats) + (placing.get(host.id) ?? 0),
+        ...hostLimits(host),
+      };
+    } catch {
+      return null;
+    }
+  };
+  /** Resolves a named machine, or for "auto" the least loaded one that answers and has room. */
+  const placeHost = (hostId: string): Promise<{ host: HostConfig; release: () => void }> => {
+    if (hostId !== OFFLOAD_AUTO_HOST_ID)
+      return findHost(hostId).then((host) => ({ host, release: () => undefined }));
+    // One pick at a time, so two quick starts cannot both see the same free slot.
+    const pick = picking.then(async () => {
+      const configured = await hosts();
+      const loads = (await Promise.all(configured.map(probeLoad))).filter(
+        (load): load is HostLoad => load !== null,
+      );
+      const id = chooseHost(loads);
+      if (!id)
+        throw new OffloadError(
+          loads.length === 0
+            ? "No machine answered. Check that they are awake and on Tailscale."
+            : "Every machine is at its limit of running agents. Try again when one finishes.",
+        );
+      placing.set(id, (placing.get(id) ?? 0) + 1);
+      return {
+        host: configured.find((entry) => entry.id === id)!,
+        release: () => {
+          const left = (placing.get(id) ?? 1) - 1;
+          if (left > 0) placing.set(id, left);
+          else placing.delete(id);
+        },
+      };
+    });
+    picking = pick.catch(() => undefined);
+    return pick;
+  };
   const withTemp = async <T>(run: (file: string) => Promise<T>) => {
     const dir = await mkdtemp(path.join(tmpdir(), "synara-offload-"));
     try {
@@ -133,53 +185,58 @@ export function makeOffloadClient(baseDir: string) {
     },
     start: (input: OffloadStartInput): Promise<OffloadJob> =>
       withTemp(async (bundle) => {
-        const host = await findHost(input.hostId);
-        const id = randomBytes(6).toString("hex");
-        const { root, skipped } = await createSnapshot(input.cwd, id, bundle);
+        const placed = await placeHost(input.hostId);
+        const host = placed.host;
         try {
-          if ((await stat(bundle)).size > OFFLOAD_MAX_BUNDLE_BYTES)
-            throw new OffloadError("This project is over the 200 MB Offload limit.");
-          const meta: OffloadReceiveMeta = {
-            id,
-            name:
-              path
-                .basename(root)
-                .replace(/[^A-Za-z0-9._-]+/g, "-")
-                .replace(/^\.+/, "")
-                .slice(0, 80) || "project",
-            prompt: input.prompt,
-            modelSelection: input.modelSelection,
-            runtimeMode: "approval-required",
-          };
-          const body = encodeFrame(meta, await readFile(bundle));
-          const response = await request(
-            host,
-            "/api/offload/receive",
-            {
-              method: "POST",
-              body,
-              headers: { "content-type": "application/octet-stream" },
-            },
-            600_000,
-          );
-          const { threadId } = (await response.json()) as { threadId: string };
-          const job: StoredJob = {
-            id,
-            hostId: host.id,
-            hostLabel: host.label,
-            url: new URL(`/${encodeURIComponent(threadId)}`, host.url).href,
-            title: input.prompt.split("\n")[0]!.slice(0, 80),
-            createdAt: new Date().toISOString(),
-            skipped,
-            branch: null,
-            root,
-            ...(input.sourceThreadId ? { sourceThreadId: input.sourceThreadId } : {}),
-          };
-          await updateJobs((current) => [...current, job]);
-          return publicJob(job);
-        } catch (error) {
-          await dropSnapshot(root, id);
-          throw error;
+          const id = randomBytes(6).toString("hex");
+          const { root, skipped } = await createSnapshot(input.cwd, id, bundle);
+          try {
+            if ((await stat(bundle)).size > OFFLOAD_MAX_BUNDLE_BYTES)
+              throw new OffloadError("This project is over the 200 MB Offload limit.");
+            const meta: OffloadReceiveMeta = {
+              id,
+              name:
+                path
+                  .basename(root)
+                  .replace(/[^A-Za-z0-9._-]+/g, "-")
+                  .replace(/^\.+/, "")
+                  .slice(0, 80) || "project",
+              prompt: input.prompt,
+              modelSelection: input.modelSelection,
+              runtimeMode: "approval-required",
+            };
+            const body = encodeFrame(meta, await readFile(bundle));
+            const response = await request(
+              host,
+              "/api/offload/receive",
+              {
+                method: "POST",
+                body,
+                headers: { "content-type": "application/octet-stream" },
+              },
+              600_000,
+            );
+            const { threadId } = (await response.json()) as { threadId: string };
+            const job: StoredJob = {
+              id,
+              hostId: host.id,
+              hostLabel: host.label,
+              url: new URL(`/${encodeURIComponent(threadId)}`, host.url).href,
+              title: input.prompt.split("\n")[0]!.slice(0, 80),
+              createdAt: new Date().toISOString(),
+              skipped,
+              branch: null,
+              root,
+              ...(input.sourceThreadId ? { sourceThreadId: input.sourceThreadId } : {}),
+            };
+            await updateJobs((current) => [...current, job]);
+            return publicJob(job);
+          } catch (error) {
+            await dropSnapshot(root, id);
+            throw error;
+          }
+        } finally {
+          placed.release();
         }
       }),
     chats: async (): Promise<OffloadChatsResult> => {

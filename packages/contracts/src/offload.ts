@@ -19,6 +19,9 @@ export type OffloadHost = typeof OffloadHost.Type;
  */
 export const OFFLOAD_TAILNET_AUTHORITY = "synara-tailnet";
 
+/** Sent as `hostId` to let the server pick the least loaded machine instead of a named one. */
+export const OFFLOAD_AUTO_HOST_ID = "auto";
+
 export const OffloadJob = Schema.Struct({
   id: OffloadId,
   hostId: TrimmedNonEmptyString,
