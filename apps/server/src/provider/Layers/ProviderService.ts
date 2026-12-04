@@ -131,6 +131,7 @@ import {
   prepareProviderContinuationIdentityForImport,
   providerContinuationIdentity,
 } from "../continuationIdentity.ts";
+import { cliProxyBaseUrlAliases } from "../../cliProxy/clientCredential.ts";
 
 // Devin and Grok report a cursor they cannot reload faithfully (missing native
 // state, or created for other process-start model flags) as resume-state-unavailable.
@@ -596,8 +597,44 @@ function providerStartOptionsEqualForProvider(
       continuationOwningProviderOptions(provider, persistedOptions),
       continuationOwningProviderOptions(provider, currentOptions),
     ) &&
-    persisted.credentialsFingerprint ===
-      credentialsFingerprintForProvider(provider, current, credentialsFingerprintKey)
+    (persisted.credentialsFingerprint ===
+      credentialsFingerprintForProvider(provider, current, credentialsFingerprintKey) ||
+      claudeCliProxyMoveMatches(
+        provider,
+        persisted.credentialsFingerprint,
+        current,
+        credentialsFingerprintKey,
+      ))
+  );
+}
+
+// A Claude chat started while the account reached the CLI proxy at another address (the proxy
+// moved, e.g. from this machine to a tailnet host) still belongs to the same logins: accept the
+// saved fingerprint when only ANTHROPIC_BASE_URL differs and both addresses are that proxy.
+// Every other variable (keys, tokens, CLIPROXY_MODEL_PREFIX) must still match exactly.
+function claudeCliProxyMoveMatches(
+  provider: ProviderKind,
+  persistedFingerprint: string | undefined,
+  current: ProviderStartOptions | undefined,
+  credentialsFingerprintKey: Uint8Array,
+): boolean {
+  if (provider !== "claudeAgent" || persistedFingerprint === undefined) return false;
+  const claude = current?.claudeAgent;
+  const baseUrl = claude?.environment?.ANTHROPIC_BASE_URL;
+  if (!claude || typeof baseUrl !== "string") return false;
+  return cliProxyBaseUrlAliases(baseUrl).some(
+    (alias) =>
+      credentialsFingerprintForProvider(
+        provider,
+        {
+          ...current,
+          claudeAgent: {
+            ...claude,
+            environment: { ...claude.environment, ANTHROPIC_BASE_URL: alias },
+          },
+        },
+        credentialsFingerprintKey,
+      ) === persistedFingerprint,
   );
 }
 

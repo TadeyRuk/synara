@@ -71,7 +71,7 @@ import {
   CLI_PROXY_MANAGEMENT_KEY_SECRET,
   normalizeCliProxyBaseUrl,
 } from "./cliProxy/settings.ts";
-import { setCliProxyClientCredential } from "./cliProxy/clientCredential.ts";
+import { setCliProxyBaseUrl, setCliProxyClientCredential } from "./cliProxy/clientCredential.ts";
 
 export interface ServerSettingsShape {
   readonly start: Effect.Effect<void, ServerSettingsError>;
@@ -990,9 +990,11 @@ const makeServerSettings = Effect.gen(function* () {
   const refreshCliProxyClientCredential = (settings: ServerSettings) =>
     Effect.gen(function* () {
       if (!settings.cliProxy.enabled) {
+        setCliProxyBaseUrl(null);
         setCliProxyClientCredential(null);
         return;
       }
+      setCliProxyBaseUrl(settings.cliProxy.baseUrl);
       const secret = yield* secretStore
         .get(CLI_PROXY_API_KEY_SECRET)
         .pipe(Effect.orElseSucceed(() => null));
