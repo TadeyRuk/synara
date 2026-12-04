@@ -108,11 +108,7 @@ export function ChatMachineBadges(props: {
             aria-label={`Offloaded to ${host.label}: ${state}. Open conversation`}
             onClick={() => setTarget(chatTarget)}
           >
-            <MachineBadge
-              label={`${host.label} · ${state}`}
-              dot={dot}
-              pulse={running}
-            />
+            <MachineBadge label={`${host.label} · ${state}`} dot={dot} pulse={running} />
           </button>
         );
       })}

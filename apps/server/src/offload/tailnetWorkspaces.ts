@@ -23,7 +23,10 @@ import WebSocket from "ws";
 import { ServerConfig } from "../config";
 import type { DialedSession } from "../hostConnections/dialer";
 import { controllerProtocol } from "../hostConnections/dialer";
-import { HostConnectionRegistryService, type HostConnectionRegistry } from "../hostConnections/registry";
+import {
+  HostConnectionRegistryService,
+  type HostConnectionRegistry,
+} from "../hostConnections/registry";
 import { remoteUnaryRpc } from "../hostConnections/unaryRpc";
 import { assertTailnetUrl } from "./offloadClient";
 
@@ -51,7 +54,8 @@ export async function connectTailnetHost(
   if (!registry.hasConnector(hostId))
     throw new Error("This machine is not signed in on this Mac. Sign in to it again.");
   const existing = registry.get(hostId);
-  if (existing && existing.state !== "revoked" && existing.state !== "incompatible") return existing;
+  if (existing && existing.state !== "revoked" && existing.state !== "incompatible")
+    return existing;
   await registry.probe(hostId, controllerProtocol);
   const connection = registry.get(hostId);
   if (!connection) throw new Error("The machine did not answer. Check that it is awake.");
@@ -114,16 +118,23 @@ export async function dialTailnetHost(
   const socketUrl = new URL(WS_FEATURE_PATH, base);
   socketUrl.protocol = "wss:";
   socketUrl.searchParams.set(WS_COMPATIBILITY_QUERY.clientBuild, client.clientBuild);
-  socketUrl.searchParams.set(WS_COMPATIBILITY_QUERY.protocolEpoch, String(compatibility.protocolEpoch));
+  socketUrl.searchParams.set(
+    WS_COMPATIBILITY_QUERY.protocolEpoch,
+    String(compatibility.protocolEpoch),
+  );
   socketUrl.searchParams.set(
     WS_COMPATIBILITY_QUERY.protocolRevision,
     String(compatibility.negotiatedRevision),
   );
-  socketUrl.searchParams.set(WS_COMPATIBILITY_QUERY.serverInstanceId, compatibility.serverInstanceId);
+  socketUrl.searchParams.set(
+    WS_COMPATIBILITY_QUERY.serverInstanceId,
+    compatibility.serverInstanceId,
+  );
   const socket = new WebSocket(socketUrl, { headers, followRedirects: false });
   try {
     await new Promise<void>((resolve, reject) => {
-      const fail = (error: unknown) => reject(error instanceof Error ? error : new Error(String(error)));
+      const fail = (error: unknown) =>
+        reject(error instanceof Error ? error : new Error(String(error)));
       socket.once("open", () => resolve());
       socket.once("error", fail);
       socket.once("unexpected-response", (_request, res) =>
@@ -133,7 +144,12 @@ export async function dialTailnetHost(
         once: true,
       });
     });
-    const environment = (await remoteUnaryRpc(socket, WS_METHODS.serverGetEnvironment, {}, timeout)) as {
+    const environment = (await remoteUnaryRpc(
+      socket,
+      WS_METHODS.serverGetEnvironment,
+      {},
+      timeout,
+    )) as {
       environmentId?: unknown;
     };
     if (environment.environmentId !== workspace.environmentId)
@@ -155,7 +171,12 @@ export async function dialTailnetHost(
     race: {
       outcome: "reachable",
       candidate: { kind: "tailscale", url: base.origin, label: "tailnet" },
-      attempts: [{ candidate: { kind: "tailscale", url: base.origin, label: "tailnet" }, status: "reachable" }],
+      attempts: [
+        {
+          candidate: { kind: "tailscale", url: base.origin, label: "tailnet" },
+          status: "reachable",
+        },
+      ],
     },
   };
 }

@@ -136,12 +136,7 @@ export function restoreConnectedWorkspaces(
   status: AccountStatus,
 ): void {
   const context = readExecutionContext();
-  if (
-    !context ||
-    context.remote ||
-    !context.controller.capabilities.remoteConnections
-  )
-    return;
+  if (!context || context.remote || !context.controller.capabilities.remoteConnections) return;
   const account =
     status.state === "signed-in" && accountStatusScope(status) === controlAccountScope()
       ? status
