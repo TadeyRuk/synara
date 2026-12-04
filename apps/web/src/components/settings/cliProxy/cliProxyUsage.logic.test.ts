@@ -173,13 +173,13 @@ describe("formatCliProxyReset", () => {
 
   const evening = new Date(2026, 11, 3, 23, 20).toISOString();
 
-  it("shows the time today in the user's timestamp format and the weekday on another day", () => {
+  it("shows the time today in the user's timestamp format with the weekday on another day", () => {
     expect(formatCliProxyReset(evening, "12-hour", now, "en-US")).toBe("11:20 PM");
     expect(formatCliProxyReset(evening, "24-hour", now, "en-US")).toBe("23:20");
     expect(formatCliProxyReset(evening, "locale", now, "en-GB")).toBe("23:20");
     expect(
       formatCliProxyReset(new Date(2026, 11, 8, 9, 0).toISOString(), "12-hour", now, "en-US"),
-    ).toBe("Tue");
+    ).toBe("Tue 9:00 AM");
   });
 
   it("is empty without a usable time", () => {

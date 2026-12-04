@@ -211,8 +211,8 @@ function isSameLocalDay(a: Date, b: Date): boolean {
   );
 }
 
-/** The reset time today in the user's timestamp format ("3:30 PM"), the weekday on another day;
- *  empty for a missing time. */
+/** The reset time in the user's timestamp format: "3:30 PM" today, "Tue 3:30 PM" on another
+ *  day; empty for a missing time. */
 export function formatCliProxyReset(
   resetsAt: string | undefined,
   timestampFormat: TimestampFormat,
@@ -222,9 +222,9 @@ export function formatCliProxyReset(
   if (!resetsAt) return "";
   const at = new Date(resetsAt);
   if (Number.isNaN(at.getTime())) return "";
-  return isSameLocalDay(at, now)
-    ? formatShortTimestamp(resetsAt, timestampFormat, locale)
-    : at.toLocaleDateString(locale, { weekday: "short" });
+  const time = formatShortTimestamp(resetsAt, timestampFormat, locale);
+  if (isSameLocalDay(at, now)) return time;
+  return `${at.toLocaleDateString(locale, { weekday: "short" })} ${time}`;
 }
 
 // --- Merging into the usage popover --------------------------------------------------------
