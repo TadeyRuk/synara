@@ -1421,7 +1421,7 @@ export interface NativeApi {
     showInFolder: (path: string) => Promise<void>;
   };
   offload: {
-    list: (input: { cwd: string }) => Promise<OffloadListResult>;
+    list: (input: { cwd: string; includeLoad?: boolean }) => Promise<OffloadListResult>;
     start: (input: OffloadStartInput) => Promise<OffloadJob>;
     bringBack: (input: { cwd: string; id: string }) => Promise<OffloadBringBackResult>;
     chats: () => Promise<OffloadChatsResult>;

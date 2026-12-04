@@ -2448,7 +2448,13 @@ const makeWsRpcHandlersLayer = () =>
           rpcEffect(resolveGitHubRepository(git, input.cwd), "Failed to resolve GitHub repository"),
         [WS_METHODS.offloadList]: (input) =>
           rpcEffect(
-            requireOwnerRole.pipe(Effect.andThen(offloadCall(() => offloadClient.list(input.cwd)))),
+            requireOwnerRole.pipe(
+              Effect.andThen(
+                offloadCall(() =>
+                  offloadClient.list(input.cwd, input.includeLoad ? { includeLoad: true } : {}),
+                ),
+              ),
+            ),
             "Failed to list offloads",
           ),
         [WS_METHODS.offloadChats]: () =>

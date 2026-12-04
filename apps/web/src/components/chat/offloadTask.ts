@@ -1,6 +1,6 @@
 // FILE: offloadTask.ts
 // Purpose: Shared helpers for starting an offload and opening its conversation.
-import type { ModelSelection, OffloadJob } from "@synara/contracts";
+import type { ModelSelection, OffloadHostLoad, OffloadJob } from "@synara/contracts";
 import { getDefaultModel } from "@synara/shared/model";
 
 import type { OffloadChatTarget } from "../OffloadChatDialog";
@@ -33,3 +33,15 @@ export const offloadTarget = (job: OffloadJob): OffloadChatTarget => ({
   threadId: new URL(job.url).pathname.slice(1),
   title: job.title,
 });
+
+/** "1/2 busy", "full", "offline": what the machine picker shows beside a machine. */
+export function describeHostLoad(load: OffloadHostLoad | undefined): string | null {
+  if (!load) return null;
+  if (load.state === "offline") return "offline";
+  if (load.state === "unreachable") return "not answering";
+  const counts =
+    load.busy !== undefined && load.maxRunning !== undefined
+      ? `${load.busy}/${load.maxRunning} busy`
+      : null;
+  return load.state === "full" ? (counts ? `full, ${counts}` : "full") : counts;
+}

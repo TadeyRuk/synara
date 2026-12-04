@@ -7,9 +7,19 @@ import { ModelSelection, RuntimeMode } from "./orchestration";
 const OffloadId = Schema.String.check(Schema.isPattern(/^[a-z0-9]{12}$/));
 const Cwd = TrimmedNonEmptyString.check(Schema.isMaxLength(4_096));
 
+/** How busy a machine is right now, for the machine picker. */
+export const OffloadHostLoad = Schema.Struct({
+  state: Schema.Literals(["ok", "full", "offline", "unreachable"]),
+  busy: Schema.optional(Schema.Number),
+  maxRunning: Schema.optional(Schema.Number),
+});
+export type OffloadHostLoad = typeof OffloadHostLoad.Type;
+
 export const OffloadHost = Schema.Struct({
   id: TrimmedNonEmptyString,
   label: TrimmedNonEmptyString,
+  /** Present only when the list was asked for loads. */
+  load: Schema.optional(OffloadHostLoad),
 });
 export type OffloadHost = typeof OffloadHost.Type;
 
@@ -71,7 +81,11 @@ export const OffloadJob = Schema.Struct({
 });
 export type OffloadJob = typeof OffloadJob.Type;
 
-export const OffloadListInput = Schema.Struct({ cwd: Cwd });
+export const OffloadListInput = Schema.Struct({
+  cwd: Cwd,
+  /** Ask every machine how busy it is; slower, so only the machine picker sets it. */
+  includeLoad: Schema.optional(Schema.Boolean),
+});
 export const OffloadListResult = Schema.Struct({
   hosts: Schema.Array(OffloadHost),
   jobs: Schema.Array(OffloadJob),

@@ -9,12 +9,13 @@ import type {
   OffloadListResult,
   ProviderKind,
 } from "@synara/contracts";
-import { PROVIDER_DISPLAY_NAMES } from "@synara/contracts";
+import { OFFLOAD_AUTO_HOST_ID, PROVIDER_DISPLAY_NAMES } from "@synara/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useState } from "react";
 
 import { readNativeApi } from "../../nativeApi";
 import {
+  describeHostLoad,
   OFFLOAD_PROVIDERS,
   offloadModelSelection,
   type OffloadProvider,
@@ -82,12 +83,17 @@ export function OffloadDialog(props: {
     if (!open) return;
     let cancelled = false;
     void readNativeApi()
-      ?.offload.list({ cwd })
+      ?.offload.list({ cwd, includeLoad: true })
       .then((result) => {
         if (cancelled) return;
         setData(result);
         setError(null);
-        setHostId((current) => current || (result.hosts[0]?.id ?? ""));
+        // With more than one machine, let the server pick the one with the most room.
+        setHostId(
+          (current) =>
+            current ||
+            (result.hosts.length > 1 ? OFFLOAD_AUTO_HOST_ID : (result.hosts[0]?.id ?? "")),
+        );
       })
       .catch((cause: unknown) => {
         if (!cancelled) setError(errorText(cause));
@@ -98,6 +104,7 @@ export function OffloadDialog(props: {
   }, [open, cwd]);
 
   const host = data?.hosts.find((entry) => entry.id === hostId);
+  const auto = hostId === OFFLOAD_AUTO_HOST_ID && (data?.hosts.length ?? 0) > 1;
   const selection = () => offloadModelSelection(context.modelSelection, provider);
 
   const run = async (key: string, action: () => Promise<void>) => {
@@ -114,10 +121,10 @@ export function OffloadDialog(props: {
   const start = () =>
     run("start", async () => {
       const api = readNativeApi();
-      if (!api || !host) return;
+      if (!api || (!host && !auto)) return;
       const job = await api.offload.start({
         cwd,
-        hostId: host.id,
+        hostId: auto ? OFFLOAD_AUTO_HOST_ID : host!.id,
         prompt: buildOffloadPrompt(task, includeChat ? context.messages : []),
         modelSelection: selection(),
         sourceThreadId: context.threadId,
@@ -127,9 +134,14 @@ export function OffloadDialog(props: {
       toastManager.add({
         type: "success",
         title: `Started on ${job.hostLabel}`,
-        description: job.skipped.length
-          ? `Left on this computer: ${job.skipped.slice(0, 5).join(", ")}`
-          : "It asks for approval there. Click the machine name in the header to bring it back.",
+        description: [
+          job.placement ? `Picked automatically: ${job.placement.reason}.` : null,
+          job.skipped.length
+            ? `Left on this computer: ${job.skipped.slice(0, 5).join(", ")}`
+            : "It asks for approval there. Click the machine name in the header to bring it back.",
+        ]
+          .filter(Boolean)
+          .join(" "),
       });
       void queryClient.invalidateQueries({ queryKey: ["offload"] });
       // Go straight to the conversation on that machine.
@@ -144,7 +156,7 @@ export function OffloadDialog(props: {
       const api = readNativeApi();
       if (!api) return;
       const result = await api.offload.bringBack({ cwd, id: job.id });
-      setData(await api.offload.list({ cwd }));
+      setData(await api.offload.list({ cwd, includeLoad: true }));
       toastManager.add({
         type: "success",
         title: `Saved to branch ${result.branch}`,
@@ -171,14 +183,26 @@ export function OffloadDialog(props: {
               <div className="flex gap-2">
                 <Select value={hostId} onValueChange={(next) => setHostId(String(next))}>
                   <SelectTrigger aria-label="Machine" className="min-w-0 flex-1">
-                    <SelectValue>{host?.label ?? "Machine"}</SelectValue>
+                    <SelectValue>{auto ? "Auto" : (host?.label ?? "Machine")}</SelectValue>
                   </SelectTrigger>
                   <ComposerPickerSelectPopup align="start">
-                    {(data?.hosts ?? []).map((entry) => (
-                      <SelectItem key={entry.id} value={entry.id}>
-                        {entry.label}
+                    {(data?.hosts.length ?? 0) > 1 ? (
+                      <SelectItem value={OFFLOAD_AUTO_HOST_ID}>
+                        Auto
+                        <span className="ms-2 text-ui-xs text-muted-foreground">most room</span>
                       </SelectItem>
-                    ))}
+                    ) : null}
+                    {(data?.hosts ?? []).map((entry) => {
+                      const load = describeHostLoad(entry.load);
+                      return (
+                        <SelectItem key={entry.id} value={entry.id}>
+                          {entry.label}
+                          {load ? (
+                            <span className="ms-2 text-ui-xs text-muted-foreground">{load}</span>
+                          ) : null}
+                        </SelectItem>
+                      );
+                    })}
                   </ComposerPickerSelectPopup>
                 </Select>
                 <Select
@@ -260,7 +284,10 @@ export function OffloadDialog(props: {
           >
             Close
           </Button>
-          <Button disabled={!host || !task.trim() || busy !== null} onClick={() => void start()}>
+          <Button
+            disabled={(!host && !auto) || !task.trim() || busy !== null}
+            onClick={() => void start()}
+          >
             {busy === "start" ? "Sending…" : "Offload"}
           </Button>
         </DialogFooter>

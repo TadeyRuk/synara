@@ -12,6 +12,7 @@ import {
   OffloadChatsResponse,
   type OffloadActInput,
   type OffloadChatsResult,
+  type OffloadHostLoad,
   type OffloadJob,
   type OffloadPlacement,
   type OffloadReceiveMeta,
@@ -245,6 +246,21 @@ export function makeOffloadClient(baseDir: string, deps: OffloadClientDeps = {})
     }
   };
 
+  /** Each machine's load for the picker, in config order; never throws. */
+  const hostLoads = async (configured: readonly HostConfig[]): Promise<OffloadHostLoad[]> => {
+    const online = await readOnline().catch(() => new Map<string, boolean>());
+    return Promise.all(
+      configured.map(async (host): Promise<OffloadHostLoad> => {
+        if (!onlineForUrl(online, host.url)) return { state: "offline" };
+        if (breaker.waitMs(host.id, now()) > 0) return { state: "unreachable" };
+        const result = await probe(host);
+        if ("hostId" in result) return { state: "unreachable" };
+        const full = result.busy >= result.maxRunning || !result.accepting;
+        return { state: full ? "full" : "ok", busy: result.busy, maxRunning: result.maxRunning };
+      }),
+    );
+  };
+
   /** Ranks the machines that can take this work; every other machine comes with a reason. */
   const plan = async (need: { provider: OffloadProviderKind; bundleBytes: number }) => {
     const [configured, online] = await Promise.all([hosts(), readOnline()]);
@@ -346,10 +362,16 @@ export function makeOffloadClient(baseDir: string, deps: OffloadClientDeps = {})
   };
 
   return {
-    list: async (cwd: string) => {
+    list: async (cwd: string, options: { includeLoad?: boolean } = {}) => {
       const root = await repoRoot(cwd).catch(() => null);
+      const configured = await hosts();
+      const loads = options.includeLoad ? await hostLoads(configured) : null;
       return {
-        hosts: (await hosts()).map(({ id, label }) => ({ id, label })),
+        hosts: configured.map(({ id, label }, index) => ({
+          id,
+          label,
+          ...(loads ? { load: loads[index]! } : {}),
+        })),
         jobs: (await jobs())
           .filter((job) => job.root === root)
           .map(publicJob)
