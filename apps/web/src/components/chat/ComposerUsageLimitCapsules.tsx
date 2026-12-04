@@ -145,6 +145,18 @@ interface ComposerUsageLimitCapsulesProps extends UsageLimitInputs {
 }
 
 /** Capsule-row presence: the approaching tip, live resume progress, or the collapsed card. */
+const wholePercentFormatters = new Map<string, Intl.NumberFormat>();
+
+/** Formats a 0–1 ratio as a whole percent; formatters are cached per locale. */
+function formatWholePercent(locale: string, value: number): string {
+  let formatter = wholePercentFormatters.get(locale);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 0 });
+    wholePercentFormatters.set(locale, formatter);
+  }
+  return formatter.format(value);
+}
+
 export function ComposerUsageLimitCapsules({
   rateLimitStatus,
   recovery,
@@ -165,10 +177,7 @@ export function ComposerUsageLimitCapsules({
       if (!showWarning) return null;
       const usage =
         typeof view.status.utilization === "number"
-          ? new Intl.NumberFormat(formatLocale, {
-              style: "percent",
-              maximumFractionDigits: 0,
-            }).format(view.status.utilization)
+          ? formatWholePercent(formatLocale, view.status.utilization)
           : null;
       const countdown = view.status.resetsAt
         ? formatRateLimitResetCountdown(view.status.resetsAt, t)
@@ -393,9 +402,9 @@ export function ComposerUsageLimitCard({
       <div className="flex items-start gap-2.5">
         <UsageGaugeIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
         <div className="min-w-0 flex-1">
-          <p className="text-ui-lg font-medium leading-snug text-foreground/90">{title}</p>
+          <p className="text-ui-lg font-medium leading-snug text-foreground">{title}</p>
           <p className="mt-1 text-ui leading-relaxed text-muted-foreground">
-            {resetLine ? <span className="text-foreground/80">{resetLine} </span> : null}
+            {resetLine ? <span className="text-muted-foreground">{resetLine} </span> : null}
             {body}
           </p>
         </div>
@@ -923,7 +932,7 @@ function UsageLimitSwitchRow({
         <span
           className={cn(
             "block text-ui font-medium leading-5",
-            disabled ? "text-muted-foreground" : "text-foreground/90",
+            disabled ? "text-muted-foreground" : "text-foreground",
           )}
         >
           {label}

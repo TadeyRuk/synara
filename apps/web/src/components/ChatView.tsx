@@ -361,6 +361,7 @@ import {
 import { ProviderInstancePicker } from "./chat/ProviderInstancePicker";
 import { ComposerPendingApprovalPanel } from "./chat/ComposerPendingApprovalPanel";
 import { HubPendingApprovals } from "./chat/group/HubPendingApprovals";
+import { ComposerDelegatedThreadsCapsule } from "./chat/ComposerDelegatedThreadsCapsule";
 import { ComposerRunningAgentsCapsule } from "./chat/ComposerRunningAgentsCapsule";
 import {
   ComposerClaudeCacheReviewPanel,
@@ -510,6 +511,7 @@ import { useStopBackgroundTask } from "./chat/useThreadBackgroundTasks";
 import { useThreadErrorToast } from "./chat/useThreadErrorToast";
 import { useTranscriptAssistantSelectionAction } from "./chat/useTranscriptAssistantSelectionAction";
 import {
+  COMPOSER_FOOTER_MODEL_LABEL_TIER,
   COMPOSER_MODEL_LABEL_MIN_VISIBLE_WIDTH_PX,
   composerFooterPlanForTier,
   resolveNextComposerFooterTier,
@@ -592,7 +594,7 @@ function ComposerControlSkeleton(props: { widthClassName: string }) {
     <div
       aria-hidden="true"
       className={cn(
-        "flex h-8 shrink-0 items-center rounded-md border border-border/50 px-2",
+        "flex h-8 shrink-0 items-center rounded-md border border-[color:var(--color-border-light)] px-2",
         props.widthClassName,
       )}
     >
@@ -608,7 +610,7 @@ function ComposerModelLoadingControl(props: { widthClassName: string }) {
     <div
       aria-label={t("chat:providerModelPicker_loadingModels")}
       className={cn(
-        "flex h-8 shrink-0 items-center gap-2 rounded-md border border-border/50 px-2 text-muted-foreground",
+        "flex h-8 shrink-0 items-center gap-2 rounded-md border border-[color:var(--color-border-light)] px-2 text-muted-foreground",
         props.widthClassName,
       )}
     >
@@ -645,6 +647,16 @@ interface ChatViewProps {
    * reserves gutter space for it so it never covers the transcript. Absent
    * in editor-rail and dock-sidechat views, which keep no preview.
    */
+}
+
+/** Counts the task ids that are not in `excluded`, with one Set lookup per task. */
+function countTaskIdsOutside(
+  taskIds: ReadonlyArray<string> | undefined,
+  excluded: ReadonlyArray<string>,
+): number {
+  if (!taskIds) return 0;
+  const excludedIds = new Set(excluded);
+  return taskIds.filter((taskId) => !excludedIds.has(taskId)).length;
 }
 
 // Builds an ephemeral transcript bubble for the conversational automation-setup
@@ -3556,17 +3568,17 @@ export default function ChatView({
     activeProviderStatus,
     scheduleComposerFocus,
   });
+  // The dismissal ref is written here, not inside a state updater: React may replay updaters.
   const togglePlanSidebar = useCallback(() => {
-    setPlanSidebarOpen((open) => {
-      if (open) {
-        planSidebarDismissedForTurnRef.current =
-          activeTaskList?.turnId ?? sidebarProposedPlan?.turnId ?? "__dismissed__";
-      } else {
-        planSidebarDismissedForTurnRef.current = null;
-      }
-      return !open;
-    });
+    if (planSidebarOpen) {
+      planSidebarDismissedForTurnRef.current =
+        activeTaskList?.turnId ?? sidebarProposedPlan?.turnId ?? "__dismissed__";
+    } else {
+      planSidebarDismissedForTurnRef.current = null;
+    }
+    setPlanSidebarOpen(!planSidebarOpen);
   }, [
+    planSidebarOpen,
     setPlanSidebarOpen,
     planSidebarDismissedForTurnRef,
     activeTaskList?.turnId,
@@ -3682,7 +3694,7 @@ export default function ChatView({
         const modelLabelNeedsSpace =
           modelLabel !== null &&
           modelLabel.scrollWidth > modelLabel.clientWidth + 1 &&
-          (composerFooterTierRef.current < 2 ||
+          (composerFooterTierRef.current < COMPOSER_FOOTER_MODEL_LABEL_TIER ||
             modelLabel.clientWidth < COMPOSER_MODEL_LABEL_MIN_VISIBLE_WIDTH_PX);
         const nextStep = resolveNextComposerFooterTier({
           currentTier: composerFooterTierRef.current,
@@ -3832,13 +3844,11 @@ export default function ChatView({
       }),
     [composerHighlightedItemId, composerMenuItems, composerMenuOpen],
   );
-  useEffect(() => {
-    // Menu arrays can change without changing the highlight. Depend on the resolved
-    // primitive so these commits do not schedule redundant state updates.
-    if (resolvedComposerHighlightedItemId !== composerHighlightedItemId) {
-      setComposerHighlightedItemId(resolvedComposerHighlightedItemId);
-    }
-  }, [composerHighlightedItemId, resolvedComposerHighlightedItemId, setComposerHighlightedItemId]);
+  // Menu arrays can change without changing the highlight. Compare the resolved primitive
+  // and adjust during render, so a stale highlight never reaches a commit.
+  if (resolvedComposerHighlightedItemId !== composerHighlightedItemId) {
+    setComposerHighlightedItemId(resolvedComposerHighlightedItemId);
+  }
 
   useEffect(() => {
     // Async setState (post-paint) keeps this thread-change reset out of the
@@ -5009,12 +5019,14 @@ export default function ChatView({
       : null;
   // Dismiss only this pending choice. Returning to the current selection or completing
   // the switch ends the tip's lifetime; a later selection can show it again.
-  useEffect(() => {
-    if (claudeSwitchKey === null) {
-      setDismissedClaudeSwitchKey(null);
-      setSubmittedClaudeSwitchKey(null);
-    }
-  }, [claudeSwitchKey]);
+  // Adjusted during render (not in an effect) so the reset lands in the same commit.
+  if (
+    claudeSwitchKey === null &&
+    (dismissedClaudeSwitchKey !== null || submittedClaudeSwitchKey !== null)
+  ) {
+    setDismissedClaudeSwitchKey(null);
+    setSubmittedClaudeSwitchKey(null);
+  }
   // An empty composer's Send becomes Resume; Enter on that empty draft resumes too.
   const showComposerResume =
     !showPlanFollowUpPrompt &&
@@ -5219,9 +5231,10 @@ export default function ChatView({
     )
   ) : (
     <ComposerModelPicker
-      hideModelLabel={!composerFooterControlsPlan.showModelLabel}
-      hideStatusLabel={!composerFooterControlsPlan.showTraitsLabel}
+      collapseAccountName={!composerFooterControlsPlan.showAccountName}
+      hideContextWindowLabel={!composerFooterControlsPlan.showContextWindowLabel}
       contextWindowLabel={composerContextWindowLabel}
+      showEffortBars={settings.composerEffortBars && composerFooterControlsPlan.showEffortBars}
       fastModeNotice={composerFastModeNotice}
       effortControl={settings.composerEffortSlider ? "slider" : "menu"}
       provider={selectedProvider}
@@ -5265,7 +5278,7 @@ export default function ChatView({
             selectedProviderInstanceId={selectedProviderInstanceId}
             selectionLocked={lockedProvider !== null}
             compact={isComposerFooterCompact}
-            hideLabel={!composerFooterControlsPlan.showModelLabel}
+            hideLabel={!composerFooterControlsPlan.showAccountName}
             onProviderInstanceChange={onProviderInstanceSelect}
             onManageAccounts={openProviderAccountSettings}
           />
@@ -5821,9 +5834,8 @@ export default function ChatView({
   const projectPanelVisible = projectPanelEnabled && auxiliarySurface === "project";
   const libraryPanelVisible = projectPanelEnabled && auxiliarySurface === "library";
   const [hasOpenedLibrary, setHasOpenedLibrary] = useState(false);
-  useEffect(() => {
-    if (libraryPanelVisible) setHasOpenedLibrary(true);
-  }, [libraryPanelVisible]);
+  // Latched during render: once the library has been visible, keep it mounted.
+  if (libraryPanelVisible && !hasOpenedLibrary) setHasOpenedLibrary(true);
   const environmentPanelVisibleEffective =
     environmentPanelVisible && auxiliarySurface !== "project" && auxiliarySurface !== "library";
   const environmentAppliesContentInset =
@@ -5919,7 +5931,7 @@ export default function ChatView({
     return (
       <div
         className={cn(
-          "flex min-h-0 min-w-0 flex-1 flex-col text-[var(--color-text-foreground-secondary)]",
+          "flex min-h-0 min-w-0 flex-1 flex-col text-muted-foreground",
           CHAT_BACKGROUND_CLASS_NAME,
         )}
       >
@@ -5943,7 +5955,7 @@ export default function ChatView({
             )}
           >
             <SidebarHeaderNavigationControls />
-            <span className="text-ui leading-snug text-muted-foreground/50">
+            <span className="text-ui leading-snug text-[var(--color-text-foreground-tertiary)]">
               {t("chat:noActiveThread")}
             </span>
           </div>
@@ -6333,6 +6345,7 @@ export default function ChatView({
     onToggleDiff,
     onOpenAutomation: (definition: AutomationDefinition) => onOpenAutomation(definition.id),
     onOpenGithubRepository: openBrowserUrl,
+    onOpenThread: onNavigateToThread,
     onJumpToPinnedMessage: handleJumpToPinnedMessage,
     onTogglePinnedMessageDone: handleTogglePinnedMessageDone,
     onUnpinMessage: handleUnpinMessage,
@@ -6434,8 +6447,7 @@ export default function ChatView({
   // The workflow card already lists its run and member agents, so the generic
   // "N background agents" footer only counts tasks outside the workflow.
   const composerBackgroundTaskCount = workflowRunState
-    ? (activeBackgroundTasks?.taskIds.filter((taskId) => !workflowRunState.taskIds.includes(taskId))
-        .length ?? 0)
+    ? countTaskIdsOutside(activeBackgroundTasks?.taskIds, workflowRunState.taskIds)
     : (activeBackgroundTasks?.activeCount ?? 0);
 
   // Started threads: the row under the composer card, inside the grey tray. Permission, branch
@@ -6538,6 +6550,12 @@ export default function ChatView({
                 <ComposerRunningAgentsCapsule
                   count={runningAgents.count}
                   onShow={onShowRunningAgents}
+                />
+              ) : null}
+              {isServerThread ? (
+                <ComposerDelegatedThreadsCapsule
+                  creatorThreadId={activeThread.id}
+                  onOpenThread={onNavigateToThread}
                 />
               ) : null}
               {showComposerComputerControlEffortHint ? (
@@ -7224,7 +7242,10 @@ export default function ChatView({
                 )}
               >
                 {settings.showAsciiBackground && !terminalWorkspaceTerminalTabActive ? (
-                  <EmptyChatBackdrop style={settings.emptyChatBackdropStyle} />
+                  <EmptyChatBackdrop
+                    style={settings.emptyChatBackdropStyle}
+                    intensity={settings.emptyChatBackdropIntensity}
+                  />
                 ) : null}
                 {/* The heading floats centered in the space above the composer, which is
                     anchored to the bottom of the pane (with its workspace-tools rail
@@ -7259,7 +7280,7 @@ export default function ChatView({
                               value0: activeProjectDisplayName ?? t("chat:emptyState_thisFolder"),
                             })
                       }
-                      className="text-[26px] font-normal leading-[1.15] tracking-[-0.015em] text-foreground/95 sm:text-[30px]"
+                      className="text-[26px] font-normal leading-[1.15] tracking-[-0.015em] text-foreground sm:text-[30px]"
                     >
                       {isEmptyChatLanding ? (
                         t("chat:emptyState_whatToWorkOn")
@@ -7282,7 +7303,7 @@ export default function ChatView({
                                   <button
                                     type="button"
                                     data-testid="empty-landing-heading-project-trigger"
-                                    className="cursor-pointer rounded-sm text-inherit underline decoration-dotted decoration-[1.5px] underline-offset-[6px] transition-colors duration-150 ease-out hover:text-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 motion-reduce:transition-none"
+                                    className="cursor-pointer rounded-sm text-inherit underline decoration-dotted decoration-[1.5px] underline-offset-[6px] transition-colors duration-150 ease-out hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 motion-reduce:transition-none"
                                   >
                                     {activeProjectDisplayName ?? t("chat:emptyState_thisFolder")}
                                   </button>

@@ -19,6 +19,7 @@ import type { HostsAccountSession } from "../accountSession";
 import { toAccountWsRpcError } from "../accountRpcErrors";
 import { controllerProtocol, dialHost, HostDialError } from "./dialer";
 import type { HostConnectionRegistry } from "./registry";
+import type { SshHostRuntime } from "./sshHostRuntime";
 import { connectTailnetHost, isTailnetHostId } from "../offload/tailnetWorkspaces";
 
 /** The outbound side: sessions THIS shell holds to other hosts. */
@@ -38,6 +39,19 @@ export interface HostConnectionsPortDeps {
   readonly setDesired: (hostId: string, desired: boolean) => Promise<void>;
   readonly listPaired: () => Promise<readonly PairedHost[]>;
   readonly listDesired: () => Promise<readonly DesiredHostConnection[]>;
+  /** Desktop-managed SSH hosts: trusted through SSH, not the account directory (ADR 0017). */
+  readonly sshHosts?: Pick<
+    SshHostRuntime,
+    | "isSshHost"
+    | "listPaired"
+    | "listDesired"
+    | "setDesired"
+    | "dial"
+    | "resourcePool"
+    | "listHosts"
+  >;
+  /** The execution scope an SSH host's sessions carry: this desktop's signed-in account. */
+  readonly sshExecutionScope?: (environmentId: string) => Promise<RemoteExecutionScope | undefined>;
   readonly readTrust: (
     host: AccountHost,
   ) => Promise<(RemoteTlsAnchor & { executionScope: RemoteExecutionScope }) | undefined>;
@@ -71,7 +85,10 @@ export function makeHostConnectionsPort(deps: HostConnectionsPortDeps): HostConn
   const listedForDial = new Map<string, AccountHost>();
   const setDesired = (hostId: string, desired: boolean) => {
     const previous = writes.get(hostId) ?? Promise.resolve();
-    const next = previous.catch(() => {}).then(() => deps.setDesired(hostId, desired));
+    const write = deps.sshHosts?.isSshHost(hostId)
+      ? () => deps.sshHosts!.setDesired(hostId, desired)
+      : () => deps.setDesired(hostId, desired);
+    const next = previous.catch(() => {}).then(write);
     writes.set(hostId, next);
     void next
       .finally(() => {
@@ -80,6 +97,56 @@ export function makeHostConnectionsPort(deps: HostConnectionsPortDeps): HostConn
       .catch(() => {});
     return next;
   };
+  /** SSH hosts never touch the account directory, trust table or grants (ADR 0017). */
+  const connectSsh = async (
+    sshHosts: NonNullable<HostConnectionsPortDeps["sshHosts"]>,
+    hostId: string,
+    checkCurrent: () => void,
+  ): Promise<HostConnection> => {
+    const host = (await sshHosts.listHosts()).find((candidate) => candidate.id === hostId);
+    checkCurrent();
+    if (!host) throw new RemoteHostTrustError("Add the SSH host on this desktop to connect.");
+    const scope = await deps.sshExecutionScope?.(host.environmentId);
+    checkCurrent();
+    if (!scope) throw new RemoteHostTrustError("Sign in to use SSH hosts.");
+    const existing = deps.registry.get(hostId);
+    if (
+      existing?.state === "connected" &&
+      JSON.stringify(existing.executionScope) === JSON.stringify(scope)
+    )
+      return existing;
+    if (
+      existing ||
+      ["needs-sign-in", "revoked", "incompatible", "stopped"].includes(
+        deps.registry.status(hostId).state,
+      )
+    )
+      deps.registry.remove(hostId);
+    await setDesired(hostId, true);
+    checkCurrent();
+    deps.registry.setConnector(
+      hostId,
+      host.name,
+      (client, signal) =>
+        sshHosts.dial(hostId, client, signal, {
+          // Re-dials while connected only refresh the session; the server is already running.
+          start: deps.registry.status(hostId).state !== "connected",
+          onEntitlementLost: () => deps.registry.remove(hostId),
+        }),
+      scope,
+    );
+    deps.registry.setResourceFactory(hostId, (session) => sshHosts.resourcePool(hostId, session));
+    try {
+      await deps.registry.probe(hostId, controllerProtocol);
+      checkCurrent();
+    } catch (error) {
+      throw new Error(describeDialFailure(error), { cause: error });
+    }
+    const connection = deps.registry.get(hostId);
+    if (!connection) throw new Error("Remote connection closed during startup");
+    return connection;
+  };
+
   const connect = async (hostId: string): Promise<HostConnection> => {
     const revision = revisions.get(hostId) ?? 0;
     const generation = deps.registry.lifecycleGeneration;
@@ -90,6 +157,7 @@ export function makeHostConnectionsPort(deps: HostConnectionsPortDeps): HostConn
       )
         throw new Error("Remote connection cancelled by a controller state change");
     };
+    if (deps.sshHosts?.isSshHost(hostId)) return connectSsh(deps.sshHosts, hostId, checkCurrent);
     const { hosts } = await deps.accountSession.listHosts();
     checkCurrent();
     const host = hosts.find((candidate) => candidate.id === hostId);
@@ -212,11 +280,17 @@ export function makeHostConnectionsPort(deps: HostConnectionsPortDeps): HostConn
       await setDesired(hostId, false);
     },
     async list() {
+      // Tailnet machines need no account, so a signed-out account must not hide them.
+      const [paired, desired, sshPaired, sshDesired] = await Promise.all([
+        deps.listPaired().catch(() => []),
+        deps.listDesired().catch(() => []),
+        deps.sshHosts?.listPaired() ?? [],
+        deps.sshHosts?.listDesired() ?? [],
+      ]);
       return {
         connections: deps.registry.list(),
-        // Tailnet machines need no account, so a signed-out account must not hide them.
-        pairedHosts: await deps.listPaired().catch(() => []),
-        desiredHosts: (await deps.listDesired().catch(() => [])).map((host) => ({
+        pairedHosts: [...paired, ...sshPaired],
+        desiredHosts: [...desired, ...sshDesired].map((host) => ({
           ...host,
           ...deps.registry.status(host.hostId),
         })),

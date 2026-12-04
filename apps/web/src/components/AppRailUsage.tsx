@@ -139,10 +139,12 @@ function AppRailUsageRing({
 export function AppRailUsage({
   onOpenUsageSettings,
   onOpenProxySettings,
+  deferUsage = false,
 }: {
   onOpenUsageSettings: () => void;
   /** Opens Settings → Accounts → CLI Proxy; without it the overview card has no gear. */
   onOpenProxySettings?: (() => void) | undefined;
+  deferUsage?: boolean;
 }) {
   const { t } = useTranslation();
   const { settings, updateSettings } = useAppSettings();
@@ -161,13 +163,15 @@ export function AppRailUsage({
   const showOverview = hasCliProxyAccounts(cliProxy.usage);
   const otherUsage = useQuery(
     serverAllProviderUsageQueryOptions({
-      enabled: showOverview || accounts.some(({ instance }) => instance.driver !== "antigravity"),
+      enabled:
+        !deferUsage &&
+        (showOverview || accounts.some(({ instance }) => instance.driver !== "antigravity")),
       scope: "other",
     }),
   );
   const antigravityUsage = useQuery(
     serverAllProviderUsageQueryOptions({
-      enabled: accounts.some(({ instance }) => instance.driver === "antigravity"),
+      enabled: !deferUsage && accounts.some(({ instance }) => instance.driver === "antigravity"),
       scope: "antigravity",
     }),
   );
