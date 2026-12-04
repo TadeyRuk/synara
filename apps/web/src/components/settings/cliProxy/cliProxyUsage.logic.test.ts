@@ -171,18 +171,20 @@ describe("summary helpers", () => {
 describe("formatCliProxyReset", () => {
   const now = new Date(2026, 11, 3, 12, 0, 0);
 
-  it("shows the time today and the weekday on another day", () => {
-    expect(formatCliProxyReset(new Date(2026, 11, 3, 23, 20).toISOString(), now, "en-GB")).toBe(
-      "23:20",
-    );
-    expect(formatCliProxyReset(new Date(2026, 11, 8, 9, 0).toISOString(), now, "en-US")).toBe(
-      "Tue",
-    );
+  const evening = new Date(2026, 11, 3, 23, 20).toISOString();
+
+  it("shows the time today in the user's timestamp format and the weekday on another day", () => {
+    expect(formatCliProxyReset(evening, "12-hour", now, "en-US")).toBe("11:20 PM");
+    expect(formatCliProxyReset(evening, "24-hour", now, "en-US")).toBe("23:20");
+    expect(formatCliProxyReset(evening, "locale", now, "en-GB")).toBe("23:20");
+    expect(
+      formatCliProxyReset(new Date(2026, 11, 8, 9, 0).toISOString(), "12-hour", now, "en-US"),
+    ).toBe("Tue");
   });
 
   it("is empty without a usable time", () => {
-    expect(formatCliProxyReset(undefined, now)).toBe("");
-    expect(formatCliProxyReset("not a date", now)).toBe("");
+    expect(formatCliProxyReset(undefined, "locale", now)).toBe("");
+    expect(formatCliProxyReset("not a date", "locale", now)).toBe("");
   });
 });
 

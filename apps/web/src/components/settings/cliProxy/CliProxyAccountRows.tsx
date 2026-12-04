@@ -6,6 +6,7 @@
 
 import type { CliProxyAccount, CliProxyProviderGroup } from "@synara/contracts";
 
+import { useAppSettings } from "~/appSettings";
 import { useTranslation } from "~/i18n";
 import {
   CalendarIcon,
@@ -65,7 +66,8 @@ function CliProxyGauge({
   gauge: UsageGaugeValue | null;
 }) {
   const { t } = useTranslation();
-  const reset = gauge ? formatCliProxyReset(gauge.resetsAt) : "";
+  const { settings } = useAppSettings();
+  const reset = gauge ? formatCliProxyReset(gauge.resetsAt, settings.timestampFormat) : "";
   return (
     <span className="flex min-w-0 flex-col gap-1">
       <span className="flex items-center gap-1.5 text-ui-xs text-muted-foreground">

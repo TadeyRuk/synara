@@ -15,6 +15,9 @@ import {
   type ServerProviderUsageLimit,
 } from "@synara/contracts";
 
+import type { TimestampFormat } from "~/appSettings";
+import { formatShortTimestamp } from "~/timestampFormat";
+
 /** The Accounts page's `account` value that opens the proxy instead of a provider account. */
 export const CLI_PROXY_ACCOUNT_ID = "cli-proxy";
 
@@ -208,9 +211,11 @@ function isSameLocalDay(a: Date, b: Date): boolean {
   );
 }
 
-/** "23:20" when the window resets today, the weekday otherwise; empty for a missing time. */
+/** The reset time today in the user's timestamp format ("3:30 PM"), the weekday on another day;
+ *  empty for a missing time. */
 export function formatCliProxyReset(
   resetsAt: string | undefined,
+  timestampFormat: TimestampFormat,
   now: Date = new Date(),
   locale?: string,
 ): string {
@@ -218,7 +223,7 @@ export function formatCliProxyReset(
   const at = new Date(resetsAt);
   if (Number.isNaN(at.getTime())) return "";
   return isSameLocalDay(at, now)
-    ? at.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", hour12: false })
+    ? formatShortTimestamp(resetsAt, timestampFormat, locale)
     : at.toLocaleDateString(locale, { weekday: "short" });
 }
 
