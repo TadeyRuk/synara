@@ -12,6 +12,7 @@ import {
   type DatabaseLifecycleLock,
   DatabaseLifecycleLockedError,
   judgeOwnerProcess,
+  parseStartTicks,
   type ProcessProbe,
   releaseDatabaseLifecycleLock,
   withDatabaseLifecycleLock,
@@ -395,5 +396,12 @@ describe("judgeOwnerProcess", () => {
   it("keeps the signal answer when start time cannot be read", () => {
     const unreadable = probe({ startTicks: () => undefined });
     expect(judgeOwnerProcess(owner({ startTicks: 1 }), unreadable)).toBe("live");
+  });
+
+  it("reads the start time from /proc/<pid>/stat, even with spaces in the name", () => {
+    const fields = Array.from({ length: 50 }, (_, index) => String(index + 3));
+    expect(parseStartTicks(`42 (node (my app)) ${fields.join(" ")}`)).toBe(22);
+    expect(parseStartTicks(undefined)).toBeUndefined();
+    expect(parseStartTicks("42 (node) S")).toBeUndefined();
   });
 });

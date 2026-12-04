@@ -1,4 +1,4 @@
-import { constants as fsConstants, readFileSync, readlinkSync } from "node:fs";
+import { constants as fsConstants } from "node:fs";
 import { hostname } from "node:os";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -24,38 +24,30 @@ type DatabaseLifecycleLockOwner = {
 
 export type OwnerProcessState = "live" | "dead" | "unknown";
 
-/** What this machine can tell about processes; injected in tests. */
+/** What this machine can tell about one owner's process; injected in tests. */
 export interface ProcessProbe {
   readonly hostname: string;
   readonly bootId: string | undefined;
   readonly pidNamespace: string | undefined;
   readonly signal: (pid: number) => OwnerProcessState;
+  /** Start time of the owner's pid as read just before judging, if readable. */
   readonly startTicks: (pid: number) => number | undefined;
 }
 
-const readTrimmed = (file: string): string | undefined => {
-  try {
-    return readFileSync(file, "utf8").trim() || undefined;
-  } catch {
-    return undefined;
-  }
-};
+const readTrimmed = async (file: string): Promise<string | undefined> =>
+  (await fs.readFile(file, "utf8").catch(() => "")).trim() || undefined;
 
 /** Start time in clock ticks since boot: field 22 of /proc/<pid>/stat, global across namespaces. */
-function linuxStartTicks(pid: number | "self"): number | undefined {
-  const stat = readTrimmed(`/proc/${pid}/stat`);
+export function parseStartTicks(stat: string | undefined): number | undefined {
   const fields = stat?.slice(stat.lastIndexOf(")") + 2).split(" ");
   const ticks = Number(fields?.[19]);
-  return Number.isSafeInteger(ticks) && ticks >= 0 ? ticks : undefined;
+  return stat && Number.isSafeInteger(ticks) && ticks >= 0 ? ticks : undefined;
 }
 
-function linuxPidNamespace(): string | undefined {
-  try {
-    return readlinkSync("/proc/self/ns/pid");
-  } catch {
-    return undefined;
-  }
-}
+const linuxStartTicks = async (pid: number | "self") =>
+  parseStartTicks(await readTrimmed(`/proc/${pid}/stat`));
+
+const linuxPidNamespace = () => fs.readlink("/proc/self/ns/pid").catch(() => undefined);
 
 function signalState(pid: number): OwnerProcessState {
   try {
@@ -66,14 +58,27 @@ function signalState(pid: number): OwnerProcessState {
   }
 }
 
-function systemProbe(): ProcessProbe {
-  const linux = process.platform === "linux";
+/** Reads this machine's identity and, for `ownerPid`, that process's start time. */
+async function systemProbe(ownerPid?: number): Promise<ProcessProbe> {
+  if (process.platform !== "linux")
+    return {
+      hostname: hostname(),
+      bootId: undefined,
+      pidNamespace: undefined,
+      signal: signalState,
+      startTicks: () => undefined,
+    };
+  const [bootId, pidNamespace, ownerTicks] = await Promise.all([
+    readTrimmed("/proc/sys/kernel/random/boot_id"),
+    linuxPidNamespace(),
+    ownerPid === undefined ? undefined : linuxStartTicks(ownerPid),
+  ]);
   return {
     hostname: hostname(),
-    bootId: linux ? readTrimmed("/proc/sys/kernel/random/boot_id") : undefined,
-    pidNamespace: linux ? linuxPidNamespace() : undefined,
+    bootId,
+    pidNamespace,
     signal: signalState,
-    startTicks: (pid) => (linux ? linuxStartTicks(pid) : undefined),
+    startTicks: (pid) => (pid === ownerPid ? ownerTicks : undefined),
   };
 }
 
@@ -97,9 +102,9 @@ export function judgeOwnerProcess(
   return ticks !== undefined && ticks !== owner.startTicks ? "dead" : state;
 }
 
-function newOwner(): DatabaseLifecycleLockOwner {
-  const probe = systemProbe();
-  const startTicks = process.platform === "linux" ? linuxStartTicks("self") : undefined;
+async function newOwner(): Promise<DatabaseLifecycleLockOwner> {
+  const probe = await systemProbe();
+  const startTicks = process.platform === "linux" ? await linuxStartTicks("self") : undefined;
   return {
     pid: process.pid,
     token: randomUUID(),
@@ -194,8 +199,8 @@ async function readOwner(lockPath: string): Promise<DatabaseLifecycleLockOwner> 
   return owner as DatabaseLifecycleLockOwner;
 }
 
-const ownerProcessState = (owner: DatabaseLifecycleLockOwner) =>
-  judgeOwnerProcess(owner, systemProbe());
+const ownerProcessState = async (owner: DatabaseLifecycleLockOwner) =>
+  judgeOwnerProcess(owner, await systemProbe(owner.pid));
 
 async function writeOwner(lockPath: string, owner: DatabaseLifecycleLockOwner): Promise<void> {
   if (process.platform !== "win32") await fs.chmod(lockPath, PRIVATE_DIRECTORY_MODE);
@@ -313,7 +318,7 @@ async function acquireReaperGuard(dbPath: string, lockPath: string): Promise<Rea
   const retiredPaths: string[] = [];
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const owner = newOwner();
+    const owner = await newOwner();
     if (await tryPublishOwnedDirectory(reaperPath, owner)) {
       return { path: reaperPath, owner, retiredPaths };
     }
@@ -329,7 +334,7 @@ async function acquireReaperGuard(dbPath: string, lockPath: string): Promise<Rea
         `stale-lock recovery owner is unknown: ${detail}`,
       );
     }
-    const state = ownerProcessState(existingOwner);
+    const state = await ownerProcessState(existingOwner);
     if (state !== "dead") {
       throw new DatabaseLifecycleLockedError(
         dbPath,
@@ -350,7 +355,7 @@ async function acquireReaperGuard(dbPath: string, lockPath: string): Promise<Rea
       const currentOwner = await readOwner(reaperPath);
       if (
         currentOwner.token !== existingOwner.token ||
-        ownerProcessState(currentOwner) !== "dead"
+        (await ownerProcessState(currentOwner)) !== "dead"
       ) {
         throw new DatabaseLifecycleLockedError(
           dbPath,
@@ -410,7 +415,10 @@ async function reapDeadOwner(
       if (errnoCode(cause) === "ENOENT") return;
       throw cause;
     }
-    if (currentOwner.token !== observedOwner.token || ownerProcessState(currentOwner) !== "dead") {
+    if (
+      currentOwner.token !== observedOwner.token ||
+      (await ownerProcessState(currentOwner)) !== "dead"
+    ) {
       throw new DatabaseLifecycleLockedError(
         dbPath,
         lockPath,
@@ -432,7 +440,7 @@ async function acquire(dbPath: string): Promise<DatabaseLifecycleLock> {
   const lockPath = `${canonicalDbPath}.lifecycle-lock`;
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const owner = newOwner();
+    const owner = await newOwner();
     const published = await tryPublishOwnedDirectory(lockPath, owner);
 
     if (!published) {
@@ -447,7 +455,7 @@ async function acquire(dbPath: string): Promise<DatabaseLifecycleLock> {
           `owner is live or unknown: ${detail}`,
         );
       }
-      const state = ownerProcessState(existingOwner);
+      const state = await ownerProcessState(existingOwner);
       if (state !== "dead") {
         throw new DatabaseLifecycleLockedError(
           canonicalDbPath,
