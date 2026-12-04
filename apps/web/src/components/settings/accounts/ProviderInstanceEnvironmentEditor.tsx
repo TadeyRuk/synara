@@ -3,7 +3,7 @@
 // Layer: Settings UI components
 
 import { Schema } from "effect";
-import { useState } from "react";
+import { useEffect, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
 
 import {
   ProviderInstanceEnvironmentVariableName,
@@ -108,6 +108,24 @@ export function ProviderInstanceEnvironmentEditor({
     setDraftSensitive(false);
   };
 
+  // A filled-in new row saves itself when focus leaves it, on Enter, or when the panel closes,
+  // so leaving the tab without pressing Add no longer drops it.
+  const canAutoAddDraft = canAddDraft && draftValue.length > 0;
+  const autoAddRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    autoAddRef.current = canAutoAddDraft ? addDraft : null;
+  });
+  useEffect(() => () => autoAddRef.current?.(), []);
+  const addDraftOnLeave = (event: FocusEvent<HTMLDivElement>): void => {
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+    if (canAutoAddDraft) addDraft();
+  };
+  const addDraftOnEnter = (event: KeyboardEvent<HTMLInputElement>): void => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    addDraft();
+  };
+
   return (
     <div className="space-y-2 sm:col-span-2">
       <span className="block text-ui-sm font-medium text-foreground">
@@ -182,7 +200,7 @@ export function ProviderInstanceEnvironmentEditor({
         );
       })}
 
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2" onBlur={addDraftOnLeave}>
         <Input
           id={`provider-instance-${instanceId}-env-draft-name`}
           size="sm"
@@ -190,6 +208,7 @@ export function ProviderInstanceEnvironmentEditor({
           className="w-2/5 font-mono"
           value={draftName}
           onChange={(event) => setDraftName(event.target.value)}
+          onKeyDown={addDraftOnEnter}
           placeholder={t("settings:aNTHROPICAPIKEY")}
           spellCheck={false}
         />
@@ -201,6 +220,7 @@ export function ProviderInstanceEnvironmentEditor({
           type={draftSensitive ? "password" : "text"}
           value={draftValue}
           onChange={(event) => setDraftValue(event.target.value)}
+          onKeyDown={addDraftOnEnter}
           placeholder={t("chat:value")}
           spellCheck={false}
         />
