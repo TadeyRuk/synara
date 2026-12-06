@@ -84,7 +84,7 @@ import { MCP_CONNECTORS_ON } from "~/betaFeatures";
 import { McpConnectorProposalCard } from "../settings/McpConnectorProposalCard";
 import { Button } from "../ui/button";
 import { LiveStatusSpinner } from "../ui/spinner";
-import { composerOverlayScrollFadeVars } from "./composerOverlay";
+import { composerOverlayScrollClipVars } from "./composerOverlay";
 import { CrossTaskOriginLabel, type CrossTaskOrigin } from "./CrossTaskOriginLabel";
 import { ForkSourceDivider, type ForkSourceReference } from "./ForkSourceDivider";
 import { ProviderHandoffDivider } from "./ProviderHandoffDivider";
@@ -585,8 +585,6 @@ interface MessagesTimelineProps {
    * style padding, so it can account for the inset in its own end-space math.
    */
   contentInsetBottomPx?: number | undefined;
-  /** Measured distance from the composer's bottom edge to the top of its footer controls. */
-  contentInsetBottomClearancePx?: number | undefined;
   /** In-thread find highlight; matching itself lives on projected messages, not the DOM. */
   findHighlight?: ThreadFindHighlight | null;
 }
@@ -676,7 +674,6 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   emptyStateContent,
   contentInsetRightPx,
   contentInsetBottomPx,
-  contentInsetBottomClearancePx,
   findHighlight: findHighlightProp,
 }: MessagesTimelineProps) {
   const { t, formatLocale } = useTranslation();
@@ -745,9 +742,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   // any right-edge overlay. Kept stable so LegendList isn't re-rendered on unrelated updates.
   // The bottom inset clears the floating composer the transcript scrolls under; it is
   // padding on the scroll viewport (not a taller footer) so the list's own footer-layout
-  // and initial-scroll machinery is never resized from outside. The fade variables move
-  // the list's bottom edge fade up to the composer's top edge and add the dissolve that
-  // keeps content clear of its footer controls (see composerOverlayScrollFadeVars).
+  // and initial-scroll machinery is never resized from outside. The clip variable cuts the
+  // viewport at the composer's top edge (see composerOverlayScrollClipVars).
   const listScrollStyle = useMemo(() => {
     if (!contentInsetRightPx && !contentInsetBottomPx) {
       return undefined;
@@ -758,13 +754,10 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     }
     if (contentInsetBottomPx) {
       style.paddingBottom = contentInsetBottomPx;
-      Object.assign(
-        style,
-        composerOverlayScrollFadeVars(contentInsetBottomPx, contentInsetBottomClearancePx),
-      );
+      Object.assign(style, composerOverlayScrollClipVars(contentInsetBottomPx));
     }
     return style;
-  }, [contentInsetBottomClearancePx, contentInsetBottomPx, contentInsetRightPx]);
+  }, [contentInsetBottomPx, contentInsetRightPx]);
   const appTypographyScale = useMemo(
     () => getAppTypographyScale(normalizedChatFontSizePx),
     [normalizedChatFontSizePx],
@@ -3325,15 +3318,11 @@ export const MessagesTimeline = memo(function MessagesTimeline({
           showsHorizontalScrollIndicator={false}
           ListFooterComponent={listFooter}
           ListHeaderComponent={historyHeader}
-          // `scroll-edge-fade` (index.css) dissolves rows under the chat header and toward
-          // the composer instead of cutting them. It is scroll-aware via
-          // `animation-timeline: scroll()` and paint-only, so each edge clears once nothing
-          // is scrolled past it (a pinned or non-scrollable transcript stays crisp) without
-          // feeding back into auto-follow or list measurement. With the floating composer,
-          // `listScrollStyle` moves the bottom fade up to the composer's top edge and
-          // intersects the footer-controls dissolve.
+          // `scroll-edge-clip` (index.css) cuts the viewport at the floating composer's top
+          // edge (`listScrollStyle` sets it), so rows never show behind the composer. It is
+          // a paint-only rectangular clip: no feedback into auto-follow or list measurement.
           className={cn(
-            "scroll-edge-fade h-full overscroll-y-contain py-3 [scrollbar-gutter:stable] sm:py-4",
+            "scroll-edge-clip h-full overscroll-y-contain py-3 [scrollbar-gutter:stable] sm:py-4",
             ENVIRONMENT_CONTENT_INSET_MOTION_CLASS,
             CHAT_COLUMN_GUTTER_CLASS_NAME,
           )}

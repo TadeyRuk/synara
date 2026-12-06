@@ -3,24 +3,21 @@
 //   frosted composer, so its measured height becomes the transcript's bottom content inset.
 // Layer: Chat composer layout helper
 // Exports: useComposerOverlayHeight (measure), composerTranscriptBottomInsetPx (derive inset),
-//   composerOverlayScrollFadeVars (transcript edge fade)
+//   composerOverlayScrollClipVars (transcript bottom clip)
 //
 // The composer is absolutely positioned at `bottom-full` of the in-flow block that
 // carries the trailing gutter (and the git BranchToolbar), so the transcript's scroll
-// viewport ends exactly at the composer's BOTTOM edge. While the transcript is scrolled
-// away from its end, the shared scroll edge fade dissolves rows just above the
-// composer's top edge; approaching the end, that fade slides away under the glass so
-// the resting tail is never cut. A second mask always dissolves content in a short band
-// just above the composer's footer row, so nothing ever shows behind the send controls
-// or the padding strip below.
+// viewport ends exactly at the composer's BOTTOM edge. The viewport is clipped at the
+// composer's TOP edge (`scroll-edge-clip` in index.css), so nothing shows behind the
+// composer in any window material, whole-window glass included.
 
 import { useCallback, useRef, useState } from "react";
 
 /**
  * How far transcript content tucks under the composer's top edge at rest.
  * Mirrors the `-mt-5` overlap the in-flow composer used to have, so the resting
- * gap between the last row and the composer is unchanged — but now those 20px are
- * real content sliding behind the glass instead of a solid backing.
+ * gap between the last row and the composer is unchanged. The viewport is clipped
+ * at the composer's top edge, so those 20px are cut rather than shown behind it.
  */
 export const COMPOSER_OVERLAY_TUCK_PX = 20;
 
@@ -39,76 +36,17 @@ function composerOverlayHeightFromInsetPx(bottomInsetPx: number): number {
 }
 
 /**
- * Transcript content is fully dissolved this far above the composer's bottom edge,
- * keeping the footer row (attach, access mode, model picker, send) clear of any
- * content scrolling underneath — only the editor region reveals the transcript.
+ * Input for the transcript's `scroll-edge-clip` (index.css) while the composer floats
+ * over it: the clip's bottom inset is the composer's top edge above the viewport bottom.
+ * A rectangular clip stays a plain compositor clip; the soft mask fade it replaced made
+ * Chromium render the transcript into an offscreen surface (34–84 MB of GPU memory at
+ * rest on macOS). Null when there is no composer inset (nothing to clip).
  */
-export const COMPOSER_OVERLAY_BOTTOM_CLEARANCE_PX = 52;
-
-export function composerOverlayBottomClearancePx(
-  surfaceBottomPx: number,
-  footerTopPx: number,
-): number {
-  return Math.max(
-    COMPOSER_OVERLAY_BOTTOM_CLEARANCE_PX,
-    Math.ceil(Math.max(0, surfaceBottomPx - footerTopPx)),
-  );
-}
-
-/**
- * Height of the dissolve band above the footer clearance. Content scrolling behind
- * the glass stays fully painted (blurred and tinted by the surface) until it reaches
- * this band, then fades out before the footer row.
- */
-export const COMPOSER_OVERLAY_MASK_FADE_PX = 40;
-
-/**
- * Mask for the transcript scroll viewport while the composer floats over it:
- * opaque through the composer's editor region — the frosted surface, not the mask,
- * is what obscures content there — then dissolving to fully transparent
- * `COMPOSER_OVERLAY_BOTTOM_CLEARANCE_PX` above the composer's bottom edge (which is
- * also the viewport's bottom edge). Derived from the same bottom inset the viewport
- * uses for padding so both always track the measured composer height together.
- */
-export function composerOverlayScrollMaskImage(
+export function composerOverlayScrollClipVars(
   bottomInsetPx: number,
-  bottomClearancePx = COMPOSER_OVERLAY_BOTTOM_CLEARANCE_PX,
-): string | null {
+): { "--scroll-edge-clip-b": string } | null {
   if (bottomInsetPx <= 0) return null;
-  const overlayHeightPx = composerOverlayHeightFromInsetPx(bottomInsetPx);
-
-  const fadeEndPx = Math.min(
-    overlayHeightPx,
-    Math.max(COMPOSER_OVERLAY_BOTTOM_CLEARANCE_PX, Math.round(bottomClearancePx)),
-  );
-  const fadeStartPx = Math.min(overlayHeightPx, fadeEndPx + COMPOSER_OVERLAY_MASK_FADE_PX);
-  return `linear-gradient(to bottom, #000 calc(100% - ${fadeStartPx}px), transparent calc(100% - ${fadeEndPx}px))`;
-}
-
-/**
- * Inputs for the transcript's `scroll-edge-fade` (index.css) while the composer floats
- * over it: the bottom edge fade ends at the composer's top edge, so rows dissolve
- * before they reach the glass instead of being cut by it, and the footer dissolve
- * above is intersected with it. Null when there is no composer inset (the fade then
- * sits at the viewport's bottom edge).
- */
-export function composerOverlayScrollFadeVars(
-  bottomInsetPx: number,
-  bottomClearancePx = COMPOSER_OVERLAY_BOTTOM_CLEARANCE_PX,
-): {
-  "--scroll-edge-fade-inset-b": string;
-  "--scroll-edge-fade-layer": string;
-  "--scroll-edge-fade-tuck": string;
-} | null {
-  const maskImage = composerOverlayScrollMaskImage(bottomInsetPx, bottomClearancePx);
-  if (!maskImage) return null;
-  return {
-    "--scroll-edge-fade-inset-b": `${composerOverlayHeightFromInsetPx(bottomInsetPx)}px`,
-    "--scroll-edge-fade-layer": maskImage,
-    // Read by the whole-window glass rule in index.css, where the transcript dissolves
-    // over a tuck-sized band ending at the composer's top edge instead of running under it.
-    "--scroll-edge-fade-tuck": `${COMPOSER_OVERLAY_TUCK_PX}px`,
-  };
+  return { "--scroll-edge-clip-b": `${composerOverlayHeightFromInsetPx(bottomInsetPx)}px` };
 }
 
 /** Gap between the composer's top edge and floating transcript affordances. */
@@ -130,44 +68,18 @@ export function composerOverlayAffordanceBottomPx(bottomInsetPx: number): number
 export function useComposerOverlayHeight(): {
   overlayRef: (node: HTMLElement | null) => void;
   overlayHeightPx: number;
-  overlayBottomClearancePx: number;
 } {
-  const [measurement, setMeasurement] = useState({
-    overlayHeightPx: 0,
-    overlayBottomClearancePx: COMPOSER_OVERLAY_BOTTOM_CLEARANCE_PX,
-  });
+  const [overlayHeightPx, setOverlayHeightPx] = useState(0);
   const observerRef = useRef<ResizeObserver | null>(null);
   const overlayRef = useCallback((node: HTMLElement | null) => {
     observerRef.current?.disconnect();
     observerRef.current = null;
     if (!node) {
-      setMeasurement({
-        overlayHeightPx: 0,
-        overlayBottomClearancePx: COMPOSER_OVERLAY_BOTTOM_CLEARANCE_PX,
-      });
+      setOverlayHeightPx(0);
       return;
     }
-    const commit = (height: number) => {
-      const footer = node.querySelector<HTMLElement>("[data-chat-composer-footer]");
-      const surface = footer?.closest<HTMLElement>(".chat-composer-surface");
-      const overlayBottomClearancePx =
-        footer && surface
-          ? composerOverlayBottomClearancePx(
-              surface.getBoundingClientRect().bottom,
-              footer.getBoundingClientRect().top,
-            )
-          : COMPOSER_OVERLAY_BOTTOM_CLEARANCE_PX;
-      const next = {
-        overlayHeightPx: Math.round(height),
-        overlayBottomClearancePx,
-      };
-      setMeasurement((current) =>
-        current.overlayHeightPx === next.overlayHeightPx &&
-        current.overlayBottomClearancePx === next.overlayBottomClearancePx
-          ? current
-          : next,
-      );
-    };
+    // React skips the re-render when the rounded height is unchanged.
+    const commit = (height: number) => setOverlayHeightPx(Math.round(height));
     commit(node.getBoundingClientRect().height);
     if (typeof ResizeObserver === "undefined") {
       return;
@@ -181,5 +93,5 @@ export function useComposerOverlayHeight(): {
     observer.observe(node);
     observerRef.current = observer;
   }, []);
-  return { overlayRef, ...measurement };
+  return { overlayRef, overlayHeightPx };
 }

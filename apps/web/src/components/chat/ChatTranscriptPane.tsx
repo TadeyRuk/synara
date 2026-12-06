@@ -67,9 +67,6 @@ interface ChatTranscriptPaneProps {
   agentActivityDetail?: AgentActivityDetail | null;
   contentInsetRightPx?: ComponentProps<typeof MessagesTimeline>["contentInsetRightPx"];
   contentInsetBottomPx?: ComponentProps<typeof MessagesTimeline>["contentInsetBottomPx"];
-  contentInsetBottomClearancePx?: ComponentProps<
-    typeof MessagesTimeline
-  >["contentInsetBottomClearancePx"];
   chatFontSizePx: number;
   emptyStateContent?: ReactNode;
   emptyStateProjectName: string | undefined;
@@ -176,7 +173,6 @@ export const ChatTranscriptPane = memo(function ChatTranscriptPane({
   agentActivityDetail,
   contentInsetRightPx,
   contentInsetBottomPx,
-  contentInsetBottomClearancePx,
   chatFontSizePx,
   emptyStateContent,
   emptyStateProjectName,
@@ -483,7 +479,6 @@ export const ChatTranscriptPane = memo(function ChatTranscriptPane({
               {...(availableEditors ? { availableEditors } : {})}
               contentInsetRightPx={contentInsetRightPx}
               contentInsetBottomPx={contentInsetBottomPx}
-              contentInsetBottomClearancePx={contentInsetBottomClearancePx}
               {...(onOpenAgentActivity ? { onOpenAgentActivity } : {})}
               findHighlight={findHighlight}
               emptyStateContent={
