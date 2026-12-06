@@ -709,11 +709,8 @@ export default function ChatView({
   const timestampFormat = settings.timestampFormat;
   // The composer floats over the transcript; its measured height becomes the
   // transcript's bottom content inset (see composerOverlay.ts).
-  const {
-    overlayRef: composerOverlayRef,
-    overlayHeightPx: composerOverlayHeightPx,
-    overlayBottomClearancePx: composerOverlayBottomClearancePx,
-  } = useComposerOverlayHeight();
+  const { overlayRef: composerOverlayRef, overlayHeightPx: composerOverlayHeightPx } =
+    useComposerOverlayHeight();
   const composerTranscriptInsetPx = composerTranscriptBottomInsetPx(composerOverlayHeightPx);
   const navigate = useNavigate();
   // Without Synara Pro the header's Canvas button opens the locked view instead.
@@ -7469,7 +7466,6 @@ export default function ChatView({
                     onScrollToBottom={onScrollToBottom}
                     contentInsetRightPx={contentInsetRightPx}
                     contentInsetBottomPx={composerTranscriptInsetPx}
-                    contentInsetBottomClearancePx={composerOverlayBottomClearancePx}
                   />
                   {/* Suggestions reserve clearance for both sets of controls.
                       Without them, the paused banner needs its own minimum gap

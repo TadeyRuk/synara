@@ -17,10 +17,9 @@ function ComposerRow({ onOpenPlan = () => {} }: { onOpenPlan?: () => void }) {
   const formRef = useRef<HTMLFormElement>(null);
   const [recording, setRecording] = useState(false);
   const row = useComposerSingleRow({ formRef, eligible: true, prompt: "hello" });
-  const { overlayRef, overlayBottomClearancePx } = useComposerOverlayHeight();
+  const { overlayRef } = useComposerOverlayHeight();
   return (
     <div style={{ paddingTop: 200, width: 600 }}>
-      <output aria-label="Footer clearance">{overlayBottomClearancePx}</output>
       <div ref={overlayRef}>
         <div style={{ height: 64 }}>Queued follow-up</div>
         <form ref={formRef} data-testid="row-form" data-layout={row ? "row" : "block"}>
@@ -84,14 +83,6 @@ beforeEach(async () => {
   await page.viewport(800, 600);
 });
 afterEach(cleanup);
-
-it("measures the rendered row controls without masking the queued content above them", async () => {
-  await render(<ComposerRow />);
-  await expect.element(page.getByTestId("row-form")).toHaveAttribute("data-layout", "row");
-  await expect
-    .element(page.getByRole("status", { name: "Footer clearance" }))
-    .toHaveTextContent("52");
-});
 
 it("keeps row layout during dictation and after returning to the draft", async () => {
   await render(<ComposerRow />);
