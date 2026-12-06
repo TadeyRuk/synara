@@ -31,11 +31,58 @@ index 55deabe..747cea4 100644
          }
          const config = await this._prepare();
          const timeoutSeconds = Math.max(Math.ceil(normalized.timeoutMs / 1000), this.defaultTimeout, 5);
+diff --git a/dist/src/human.js b/dist/src/human.js
+index 41004a3..8af0dae 100644
+--- a/dist/src/human.js
++++ b/dist/src/human.js
+@@ -115,6 +115,16 @@ export function typedTextLanded(expected, before, after) {
+         return true;
+     return isInsertOf(baseline, afterText, request);
+ }
++// Synara: expected keystroke time for typeText, so callers can refuse text that
++// cannot finish before their deadline instead of leaving it half-typed. The
++// pause model mirrors typeText; perKeyOverheadMs covers each key round trip.
++export function estimateTypeTextMs(text, options = {}, perKeyOverheadMs = 12) {
++    const minDelay = Math.max(10, Number(options?.minDelay) || 35);
++    const maxDelay = Math.max(minDelay, Number(options?.maxDelay) || 95);
++    const count = [...String(text)].length;
++    const pause = 0.92 * ((minDelay + maxDelay) / 2) + 0.08 * 300;
++    return Math.round(Math.max(0, count - 1) * pause + count * perKeyOverheadMs);
++}
+ export async function typeText(keyboard, text, options = {}) {
+     const minDelay = Math.max(10, Number(options.minDelay) || 35);
+     const maxDelay = Math.max(minDelay, Number(options.maxDelay) || 95);
 diff --git a/dist/src/worker.js b/dist/src/worker.js
-index 654e06e..9e8c08c 100755
+index 654e06e..f3b7842 100755
 --- a/dist/src/worker.js
 +++ b/dist/src/worker.js
-@@ -6807,9 +6807,12 @@ async function cookieSync(message) {
+@@ -28,7 +28,7 @@ import { downloadBehaviorParams, normalizeDownloadPolicy, } from "./downloads.js
+ import { mkdirPrivate, writePrivate, writePrivateBytes } from "./fs-private.js";
+ import { createGuardProxy, httpGetViaProxy, parseUpstreamProxy, } from "./guard-proxy.js";
+ import { createGuardUrl } from "./guard-url.js";
+-import { movePointer, pointInside, pressPointer, scrollWheel, typedTextLanded, typeText, } from "./human.js";
++import { estimateTypeTextMs, movePointer, pointInside, pressPointer, scrollWheel, typedTextLanded, typeText, } from "./human.js";
+ import { buildLaunchIdentityPlan, resolveGeoIdentity } from "./launch-identity.js";
+ import { createLiveViewServer } from "./live-view.js";
+ import { liveViewHtml, liveViewLoginHtml } from "./live-view-html.js";
+@@ -4458,6 +4458,16 @@ function buildSandbox(session, consoleMessages, execution) {
+     });
+     human.type = realm.safeFunction(async (target, text, options = {}) => {
+         const page = await ensureSessionPage(session);
++        // Synara: human pacing cannot stop midway without leaving half-typed
++        // text, so refuse up front when it cannot finish in this execution.
++        if (Number.isFinite(execution.deadline)) {
++            const count = [...String(text)].length;
++            const neededMs = estimateTypeTextMs(text, options);
++            const remainingMs = Math.max(0, Math.round(execution.deadline - Date.now() - 1_000));
++            if (neededMs > remainingMs) {
++                throw new Error(`human.type needs about ${neededMs} ms to type ${count} characters at human pace, but about ${remainingMs} ms remain in this call. Nothing was typed. Use locator.fill(text) or page.keyboard.insertText(text) for long text, or raise timeoutMs.`);
++            }
++        }
+         const clickedTarget = await humanClickTarget(page, session, target, options);
+         const clear = options?.clear !== false;
+         if (clear)
+@@ -6807,9 +6817,12 @@ async function cookieSync(message) {
      }
      cookieSyncActive = true;
      try {
@@ -49,7 +96,7 @@ index 654e06e..9e8c08c 100755
          }
          catch {
              sendResult({
-@@ -6898,7 +6901,7 @@ async function cookieSync(message) {
+@@ -6898,7 +6911,7 @@ async function cookieSync(message) {
                  source.profile = "selected";
              }
          }
@@ -58,7 +105,7 @@ index 654e06e..9e8c08c 100755
              type: "result",
              id: message.id,
              ok: true,
-@@ -6906,13 +6909,17 @@ async function cookieSync(message) {
+@@ -6906,13 +6919,17 @@ async function cookieSync(message) {
              selected,
              skipped,
              source,
@@ -78,27 +125,44 @@ index 654e06e..9e8c08c 100755
      }
      finally {
          cookieSyncActive = false;
-diff --git a/types/public.d.ts b/types/public.d.ts
-index 429dc05..7e53848 100644
---- a/types/public.d.ts
-+++ b/types/public.d.ts
-@@ -104,6 +104,12 @@ export type CookieSyncResult =
-       skipped: number;
-       source: { browser: string; profile?: string };
-       target: string;
-+      /**
-+       * Host-owned targets (`hostTarget`) only: deduplicated cookie domains
-+       * verified present in the leased tab after the sync. Lets the host scope
-+       * what session access it just granted. Absent for other targets.
-+       */
-+      cookieImportDomains?: string[];
-       warnings?: CookieSyncWarning[];
-       profileMode?: "persistent" | "ephemeral";
-     }
+@@ -6930,6 +6947,7 @@ async function execute(message) {
+     const firstEvent = session.events.length;
+     const firstArtifact = session.artifacts.length;
+     let restartWorker = false;
++    let executionSettled = false;
+     let downloadRunConfigured = false;
+     // Whether this execute holds a claim on the shared download gate, so the
+     // release below is exactly balanced with the claim above on every path.
+@@ -6999,8 +7017,15 @@ async function execute(message) {
+         });
+         const timeoutMs = Math.max(1_000, Number(message.timeoutMs || 30_000));
+         downloadDeadline = Date.now() + timeoutMs;
++        execution.deadline = downloadDeadline;
+         let timer;
+-        const scriptOutcome = Promise.resolve(promise).then((result) => ({ ok: true, result }), (error) => ({ ok: false, error }));
++        const scriptOutcome = Promise.resolve(promise).then((result) => {
++            executionSettled = true;
++            return { ok: true, result };
++        }, (error) => {
++            executionSettled = true;
++            return { ok: false, error };
++        });
+         const executionOutcome = scriptOutcome.then(async (outcome) => {
+             await waitForCredentialTasks(execution);
+             if (!outcome.ok)
+@@ -7118,6 +7143,7 @@ async function execute(message) {
+             artifacts: session.artifacts.slice(firstArtifact),
+             challenges,
+             ok: false,
++            executionSettled: executionSettled && !restartWorker,
+             error: redactText(failure?.message || String(failure)),
+             restartWorker,
+         };
 diff --git a/package.json b/package.json
+index d407f63..7f003c0 100644
 --- a/package.json
 +++ b/package.json
-@@ -8,6 +8,11 @@
+@@ -6,6 +6,11 @@
    "main": "dist/src/index.js",
    "types": "types/index.d.ts",
    "exports": {
@@ -110,8 +174,22 @@ diff --git a/package.json b/package.json
      "./capture": {
        "types": "./types/capture.d.ts",
        "import": "./dist/src/vault-capture.js",
+diff --git a/types/common.d.ts b/types/common.d.ts
+index 5a8df2d..8196c97 100644
+--- a/types/common.d.ts
++++ b/types/common.d.ts
+@@ -65,6 +65,8 @@ export interface SuccessfulRunResult<T = unknown> extends ResultEnvelopeBase {
+ 
+ export interface FailedRunResult extends ResultEnvelopeBase {
+   ok: false;
++  /** Trusted worker receipt: the snippet settled without requiring worker restart. */
++  executionSettled?: boolean;
+   error: string;
+   errorCode?: string;
+   /** Cancellation cannot undo effects already committed by the page. */
 diff --git a/types/guard-proxy.d.ts b/types/guard-proxy.d.ts
 new file mode 100644
+index 0000000..b7588b7
 --- /dev/null
 +++ b/types/guard-proxy.d.ts
 @@ -0,0 +1,14 @@
@@ -129,96 +207,20 @@ new file mode 100644
 +  ensure(): Promise<number>;
 +  close(): Promise<void>;
 +};
-diff --git a/types/common.d.ts b/types/common.d.ts
---- a/types/common.d.ts
-+++ b/types/common.d.ts
-@@ -66,5 +66,7 @@
- export interface FailedRunResult extends ResultEnvelopeBase {
-   ok: false;
-+  /** Trusted worker receipt: the snippet settled without requiring worker restart. */
-+  executionSettled?: boolean;
-   error: string;
-   errorCode?: string;
-   /** Cancellation cannot undo effects already committed by the page. */
-diff --git a/dist/src/worker.js b/dist/src/worker.js
---- a/dist/src/worker.js
-+++ b/dist/src/worker.js
-@@ -6940,4 +6940,5 @@ async function execute(message) {
-     const firstEvent = session.events.length;
-     const firstArtifact = session.artifacts.length;
-     let restartWorker = false;
-+    let executionSettled = false;
-     let downloadRunConfigured = false;
-@@ -7010,2 +7011,8 @@ async function execute(message) {
--        const scriptOutcome = Promise.resolve(promise).then((result) => ({ ok: true, result }), (error) => ({ ok: false, error }));
-+        const scriptOutcome = Promise.resolve(promise).then((result) => {
-+            executionSettled = true;
-+            return { ok: true, result };
-+        }, (error) => {
-+            executionSettled = true;
-+            return { ok: false, error };
-+        });
-         const executionOutcome = scriptOutcome.then(async (outcome) => {
-@@ -7132,4 +7139,5 @@ async function execute(message) {
-             challenges,
-             ok: false,
-+            executionSettled: executionSettled && !restartWorker,
-             error: redactText(failure?.message || String(failure)),
-             restartWorker,
-diff --git a/dist/src/human.js b/dist/src/human.js
---- a/dist/src/human.js
-+++ b/dist/src/human.js
-@@ -115,6 +115,16 @@
-         return true;
-     return isInsertOf(baseline, afterText, request);
- }
-+// Synara: expected keystroke time for typeText, so callers can refuse text that
-+// cannot finish before their deadline instead of leaving it half-typed. The
-+// pause model mirrors typeText; perKeyOverheadMs covers each key round trip.
-+export function estimateTypeTextMs(text, options = {}, perKeyOverheadMs = 12) {
-+    const minDelay = Math.max(10, Number(options?.minDelay) || 35);
-+    const maxDelay = Math.max(minDelay, Number(options?.maxDelay) || 95);
-+    const count = [...String(text)].length;
-+    const pause = 0.92 * ((minDelay + maxDelay) / 2) + 0.08 * 300;
-+    return Math.round(Math.max(0, count - 1) * pause + count * perKeyOverheadMs);
-+}
- export async function typeText(keyboard, text, options = {}) {
-     const minDelay = Math.max(10, Number(options.minDelay) || 35);
-     const maxDelay = Math.max(minDelay, Number(options.maxDelay) || 95);
-diff --git a/dist/src/worker.js b/dist/src/worker.js
---- a/dist/src/worker.js
-+++ b/dist/src/worker.js
-@@ -28,7 +28,7 @@
- import { mkdirPrivate, writePrivate, writePrivateBytes } from "./fs-private.js";
- import { createGuardProxy, httpGetViaProxy, parseUpstreamProxy, } from "./guard-proxy.js";
- import { createGuardUrl } from "./guard-url.js";
--import { movePointer, pointInside, pressPointer, scrollWheel, typedTextLanded, typeText, } from "./human.js";
-+import { estimateTypeTextMs, movePointer, pointInside, pressPointer, scrollWheel, typedTextLanded, typeText, } from "./human.js";
- import { buildLaunchIdentityPlan, resolveGeoIdentity } from "./launch-identity.js";
- import { createLiveViewServer } from "./live-view.js";
- import { liveViewHtml, liveViewLoginHtml } from "./live-view-html.js";
-@@ -4458,6 +4458,16 @@
-     });
-     human.type = realm.safeFunction(async (target, text, options = {}) => {
-         const page = await ensureSessionPage(session);
-+        // Synara: human pacing cannot stop midway without leaving half-typed
-+        // text, so refuse up front when it cannot finish in this execution.
-+        if (Number.isFinite(execution.deadline)) {
-+            const count = [...String(text)].length;
-+            const neededMs = estimateTypeTextMs(text, options);
-+            const remainingMs = Math.max(0, Math.round(execution.deadline - Date.now() - 1_000));
-+            if (neededMs > remainingMs) {
-+                throw new Error(`human.type needs about ${neededMs} ms to type ${count} characters at human pace, but about ${remainingMs} ms remain in this call. Nothing was typed. Use locator.fill(text) or page.keyboard.insertText(text) for long text, or raise timeoutMs.`);
-+            }
-+        }
-         const clickedTarget = await humanClickTarget(page, session, target, options);
-         const clear = options?.clear !== false;
-         if (clear)
-@@ -7007,6 +7017,7 @@
-         });
-         const timeoutMs = Math.max(1_000, Number(message.timeoutMs || 30_000));
-         downloadDeadline = Date.now() + timeoutMs;
-+        execution.deadline = downloadDeadline;
-         let timer;
-         const scriptOutcome = Promise.resolve(promise).then((result) => {
-             executionSettled = true;
+diff --git a/types/public.d.ts b/types/public.d.ts
+index 429dc05..7e53848 100644
+--- a/types/public.d.ts
++++ b/types/public.d.ts
+@@ -104,6 +104,12 @@ export type CookieSyncResult =
+       skipped: number;
+       source: { browser: string; profile?: string };
+       target: string;
++      /**
++       * Host-owned targets (`hostTarget`) only: deduplicated cookie domains
++       * verified present in the leased tab after the sync. Lets the host scope
++       * what session access it just granted. Absent for other targets.
++       */
++      cookieImportDomains?: string[];
+       warnings?: CookieSyncWarning[];
+       profileMode?: "persistent" | "ephemeral";
+     }
