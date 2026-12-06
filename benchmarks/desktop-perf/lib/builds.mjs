@@ -10,6 +10,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { totalmem } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -37,6 +38,7 @@ const templatesDir = () => join(BENCH_ROOT, "templates", templateSet);
 export const WORKSPACES_DIR = join(BENCH_ROOT, "workspaces");
 export const HOMES_DIR = join(BENCH_ROOT, "homes");
 export const LAST_ROUTE_THREAD = "seed-thread-small-001";
+const SMALL_MACHINE_MEMORY_BYTES = 8 * 1024 ** 3;
 
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, {
@@ -98,7 +100,18 @@ export function prepareBuild(ref, name = buildName(ref), { log = console.log } =
   log("[prepare] bun install");
   run("bun", ["install", "--frozen-lockfile"], { cwd: dir, env });
   log("[prepare] bun run build:desktop");
-  run("bun", ["run", "build:desktop"], { cwd: dir, env });
+  // Turbo builds the workspace packages in parallel, and the web build alone needs a
+  // larger Node heap than the default: on an 8 GB Mac that combination is killed for
+  // memory (exit 137). Build one package at a time with a raised heap there instead.
+  if (totalmem() <= SMALL_MACHINE_MEMORY_BYTES) {
+    log("[prepare] small-memory machine: building one package at a time");
+    run("bun", ["run", "build:desktop", "--concurrency=1"], {
+      cwd: dir,
+      env: { ...env, NODE_OPTIONS: "--max-old-space-size=4096" },
+    });
+  } else {
+    run("bun", ["run", "build:desktop"], { cwd: dir, env });
+  }
   if (process.platform === "darwin") {
     // `bun run start` builds these two native helpers before launching; do the same so
     // the measured app has the same window material and AppSnap helper as a real launch.

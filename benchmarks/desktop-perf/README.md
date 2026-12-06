@@ -29,6 +29,9 @@ node benchmarks/desktop-perf/run.mjs --build main --build branch --label after
 node benchmarks/desktop-perf/report.mjs benchmarks/desktop-perf/results/<file>.json [...]
 ```
 
+On a machine with 8 GB of memory or less, `prepare.mjs` builds one package at a time
+with a 4 GB Node heap; the default parallel build is killed for memory there.
+
 Options for `run.mjs`: `--suites startup,idle,switch,load` (default all), `--runs 5`,
 `--max-attempts 10`, `--template-set <name>`, `--allow-locked-screen`.
 
