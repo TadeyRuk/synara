@@ -366,6 +366,35 @@ function isAgentCreatedChild(thread: SidebarThreadSummary): boolean {
   );
 }
 
+/**
+ * Interleaves chats that run on other machines into a project's visible rows by recency, so
+ * they read as ordinary chats of the project. Nested rows stay with their parent. While more
+ * local rows are hidden behind "Show more", remote rows older than the last visible one wait
+ * for it instead of jumping ahead of local chats.
+ */
+export function mergeRemoteProjectRows<R extends { readonly updatedAt: string }>(
+  entries: readonly SidebarProjectEntry[],
+  remote: readonly R[],
+  hasMoreLocalRows: boolean,
+): Array<{ readonly entry: SidebarProjectEntry } | { readonly row: R }> {
+  if (remote.length === 0) return entries.map((entry) => ({ entry }));
+  const pending = remote.toSorted((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  const merged: Array<{ readonly entry: SidebarProjectEntry } | { readonly row: R }> = [];
+  for (const entry of entries) {
+    if ((entry.depth ?? 0) === 0) {
+      const at = Date.parse(
+        entry.thread.updatedAt ?? entry.thread.latestUserMessageAt ?? entry.thread.createdAt,
+      );
+      while (pending.length > 0 && Date.parse(pending[0]!.updatedAt) > at) {
+        merged.push({ row: pending.shift()! });
+      }
+    }
+    merged.push({ entry });
+  }
+  if (!hasMoreLocalRows) for (const row of pending) merged.push({ row });
+  return merged;
+}
+
 /** Splits nested entries into runs of a top-level row plus its visible descendants. */
 export function groupSidebarThreadFamilies(
   entries: readonly SidebarProjectEntry[],

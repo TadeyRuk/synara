@@ -1,5 +1,7 @@
 import {
   EnvironmentId,
+  ModelSelection,
+  ProjectId,
   REMOTE_AGENT_GATEWAY_CAPABILITY,
   RemoteAgentResult,
   ThreadId,
@@ -7,6 +9,7 @@ import {
   WS_METHODS,
   RemoteAgentCall,
   SynaraCreateThreadsResult,
+  type SynaraCreateThreadSpec,
   type OrchestrationThreadShell,
 } from "@synara/contracts";
 import { parseComputerInvocation } from "@synara/shared/computerInvocation";
@@ -101,6 +104,30 @@ function forwardedCreationResult(
   return decoded && decoded.threads.length > 0 ? decoded : null;
 }
 
+/** A task already sent to another computer for this request, so a retry reuses it. */
+const delegatedTasks = new Map<string, { threadId: string; hostLabel: string }>();
+const MAX_DELEGATED_TASKS = 500;
+
+/** Chats that should run in the caller's repo: create tools with no explicit remote project. */
+function repoDelegationSpecs(
+  toolName: string,
+  args: Record<string, unknown>,
+): readonly Record<string, unknown>[] | null {
+  const specs =
+    toolName === "synara_create_thread"
+      ? [args]
+      : toolName === "synara_create_threads" && Array.isArray(args.threads)
+        ? (args.threads as unknown[])
+        : null;
+  if (!specs || specs.length === 0) return null;
+  const records = specs.filter(
+    (entry): entry is Record<string, unknown> => entry !== null && typeof entry === "object",
+  );
+  return records.length === specs.length && records.every((entry) => entry.projectId === undefined)
+    ? records
+    : null;
+}
+
 export interface RemoteGatewayDependencies {
   readonly assertRemoteWriteAllowed: (callerThreadId: string) => Effect.Effect<void, unknown>;
   readonly appendThreadCreationRecap: (input: ThreadCreationRecapInput) => Effect.Effect<void>;
@@ -111,6 +138,16 @@ export interface RemoteGatewayDependencies {
     "list" | "get" | "call" | "lifecycleGeneration" | "connectionSignal"
   >;
   readonly requireThreadShell: (id: string) => Effect.Effect<OrchestrationThreadShell, unknown>;
+  /**
+   * Starts one task on another computer with a copy of the calling chat's repository, so the
+   * new chat lives in that repo there. Absent where offload is unavailable.
+   */
+  readonly delegateToRepo?: (input: {
+    readonly environmentId: string;
+    readonly callerThreadId: string;
+    readonly prompt: string;
+    readonly target: SynaraCreateThreadSpec["target"];
+  }) => Effect.Effect<{ readonly threadId: string; readonly hostLabel: string }, unknown>;
 }
 
 export function makeRemoteAwareTools(input: RemoteGatewayDependencies): readonly ToolEntry[] {
@@ -147,7 +184,7 @@ export function makeRemoteAwareTools(input: RemoteGatewayDependencies): readonly
               : []),
           ],
           guidance:
-            "Omitting environmentId means this computer only. Read each computer separately; retain environmentId with every projectId/threadId. A missing remote chat is not proof it does not exist. Creation/wait batches and creation-plan limits apply per destination. Remote creation needs projectId; use wait/read instead of notifyCreatorOnComplete. Remote automation and computer/browser control are not delegated. Both servers must support remote agent tools.",
+            "Omitting environmentId means this computer only. Read each computer separately; retain environmentId with every projectId/threadId. A missing remote chat is not proof it does not exist. Creation/wait batches and creation-plan limits apply per destination. To run a task on another computer in this chat's repo, call synara_create_thread(s) with environmentId and no projectId; use wait/read instead of notifyCreatorOnComplete. Remote automation and computer/browser control are not delegated. Both servers must support remote agent tools.",
         });
       }),
   };
@@ -159,7 +196,7 @@ export function makeRemoteAwareTools(input: RemoteGatewayDependencies): readonly
         definition: REMOTE_TOOLS.has(tool.definition.name)
           ? {
               ...tool.definition,
-              description: `${tool.definition.description} Optional environmentId selects a computer from synara_list_connections; omission stays on this computer.${tool.definition.name.startsWith("synara_create_thread") ? " Remote creation requires projectId; notifyCreatorOnComplete is unavailable remotely." : ""}`,
+              description: `${tool.definition.description} Optional environmentId selects a computer from synara_list_connections; omission stays on this computer.${tool.definition.name.startsWith("synara_create_thread") ? " On another computer, omit projectId to run the task there on a copy of this chat's repository (it appears under that repo in the sidebar); pass projectId only to use an existing project on that computer. notifyCreatorOnComplete is unavailable remotely." : ""}`,
               inputSchema: {
                 ...tool.definition.inputSchema,
                 properties: {
@@ -204,6 +241,92 @@ export function makeRemoteAwareTools(input: RemoteGatewayDependencies): readonly
             if (tool.requiresActiveTurn) yield* context.assertCallerTurnActive();
             if (tool.requiredCapability === "thread:write")
               yield* input.assertRemoteWriteAllowed(context.callerThreadId);
+            const delegated = input.delegateToRepo
+              ? repoDelegationSpecs(tool.definition.name, localArgs)
+              : null;
+            if (delegated && input.delegateToRepo) {
+              const requestId = readStringArg(localArgs, "requestId") ?? "";
+              if (!requestId)
+                return gatewayToolErrorResult(
+                  new GatewayToolError("invalid_input", "requestId is required."),
+                );
+              const threads: SynaraCreateThreadsResult["threads"][number][] = [];
+              for (const [index, spec] of delegated.entries()) {
+                const prompt = typeof spec.prompt === "string" ? spec.prompt : "";
+                const target = Schema.decodeUnknownOption(ModelSelection)(spec.target);
+                if (!prompt || Option.isNone(target))
+                  return gatewayToolErrorResult(
+                    new GatewayToolError("invalid_input", "Each task needs a prompt and a target."),
+                  );
+                const key = `${context.callerThreadId}:${requestId}:${index}`;
+                let sent = delegatedTasks.get(key);
+                if (!sent) {
+                  sent = yield* input
+                    .delegateToRepo({
+                      environmentId: targetId,
+                      callerThreadId: context.callerThreadId,
+                      prompt,
+                      target: target.value,
+                    })
+                    .pipe(
+                      Effect.mapError(
+                        (error) =>
+                          new GatewayToolError(
+                            "operation_failed",
+                            `Started ${threads.length} of ${delegated.length} tasks on ${connection.hostName}; task ${index + 1} failed: ${errorText(error)} Retry with the same requestId to continue.`,
+                          ),
+                      ),
+                    );
+                  if (delegatedTasks.size >= MAX_DELEGATED_TASKS)
+                    delegatedTasks.delete(delegatedTasks.keys().next().value!);
+                  delegatedTasks.set(key, sent);
+                }
+                threads.push({
+                  environmentId: EnvironmentId.makeUnsafe(targetId),
+                  index,
+                  threadId: ThreadId.makeUnsafe(sent.threadId),
+                  // The copy's project is created on that computer; its id is not reported back.
+                  projectId: ProjectId.makeUnsafe(`offload:${sent.threadId}`),
+                  title:
+                    (typeof spec.title === "string" && spec.title) ||
+                    prompt.split("\n")[0]!.slice(0, 80),
+                  target: target.value,
+                  provider: target.value.provider,
+                  model: target.value.model,
+                  runtimeMode: "approval-required",
+                  environment: "local",
+                  branch: null,
+                  worktreePath: null,
+                  link: `thread://${sent.threadId}`,
+                  status: "task_dispatched",
+                });
+              }
+              const created: SynaraCreateThreadsResult = {
+                environmentId: EnvironmentId.makeUnsafe(targetId),
+                operationId: stableGatewayDigest([context.callerThreadId, requestId, targetId], 32),
+                requestId,
+                requestedCount: threads.length,
+                createdCount: threads.length,
+                threadIds: threads.map((thread) => thread.threadId),
+                threads,
+                completion: {
+                  resumesCreator: false,
+                  next: "Follow it with synara_wait_for_threads or synara_read_thread using this environmentId.",
+                },
+              };
+              if (context.callerTurnId !== null)
+                yield* input.appendThreadCreationRecap({
+                  callerThreadId: context.callerThreadId,
+                  callerTurnId: context.callerTurnId,
+                  result: created,
+                  remote: { environmentId: targetId, hostName: connection.hostName },
+                });
+              return mcpToolResultJson(
+                tool.definition.name === "synara_create_threads"
+                  ? created
+                  : { ...created, ...threads[0], threads: undefined },
+              );
+            }
             const caller = yield* input.requireThreadShell(context.callerThreadId);
             const generation = input.connections.lifecycleGeneration;
             const connectionSignal = input.connections.connectionSignal(connection.hostId);

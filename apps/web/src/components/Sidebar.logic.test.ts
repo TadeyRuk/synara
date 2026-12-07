@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  mergeRemoteProjectRows,
   derivePinnedProjectIdsForSidebar,
   derivePinnedThreadIdsForSidebar,
   deriveSidebarProjectData,
@@ -2515,5 +2516,42 @@ describe("collectAgentCreatedDescendants", () => {
       collectAgentCreatedDescendants(tid("p"), childrenByParent).map((thread) => thread.id),
     ).toEqual([tid("c1"), tid("c2"), tid("g")]);
     expect(collectAgentCreatedDescendants(tid("p"), null)).toEqual([]);
+  });
+});
+
+describe("mergeRemoteProjectRows", () => {
+  const entry = (id: string, updatedAt: string, depth = 0) =>
+    ({
+      kind: "thread",
+      rowId: id,
+      depth,
+      thread: { id, updatedAt, createdAt: updatedAt, latestUserMessageAt: null },
+    }) as never;
+  const remote = (key: string, updatedAt: string) => ({ key, updatedAt });
+  const ids = (
+    merged: ReturnType<typeof mergeRemoteProjectRows<{ key: string; updatedAt: string }>>,
+  ) =>
+    merged.map((item) => ("row" in item ? item.row.key : (item.entry as { rowId: string }).rowId));
+
+  it("places remote chats among local ones by recency and keeps children with their parent", () => {
+    const merged = mergeRemoteProjectRows(
+      [
+        entry("a", "2026-12-08T10:00:00Z"),
+        entry("a-child", "2026-12-08T09:59:00Z", 1),
+        entry("b", "2026-12-08T08:00:00Z"),
+      ],
+      [remote("r-old", "2026-12-08T07:00:00Z"), remote("r-mid", "2026-12-08T09:00:00Z")],
+      false,
+    );
+    expect(ids(merged)).toEqual(["a", "a-child", "r-mid", "b", "r-old"]);
+  });
+
+  it("holds back remote chats older than the visible rows while Show more is pending", () => {
+    const merged = mergeRemoteProjectRows(
+      [entry("a", "2026-12-08T10:00:00Z")],
+      [remote("r-old", "2026-12-08T07:00:00Z")],
+      true,
+    );
+    expect(ids(merged)).toEqual(["a"]);
   });
 });

@@ -56,6 +56,7 @@ import { Effect, Layer, Option } from "effect";
 import { GitCore } from "../../git/Services/GitCore.ts";
 import { GitManager } from "../../git/Services/GitManager.ts";
 import { ServerConfig } from "../../config.ts";
+import { makeOffloadClient } from "../../offload/offloadClient.ts";
 import { COMMAND_PRODUCED_NO_EVENTS } from "../../orchestration/Errors.ts";
 import { OrchestrationEngineService } from "../../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
@@ -221,6 +222,7 @@ export const makeAgentGateway = Effect.gen(function* () {
   const providerRuntimeEvents = yield* ProviderRuntimeEventRepository;
   const diagnostics = yield* ThreadDiagnosticsQuery;
   const serverConfig = yield* ServerConfig;
+  const offload = makeOffloadClient(serverConfig.baseDir);
   const browserAutomationHost = Option.getOrElse(
     yield* Effect.serviceOption(BrowserAutomationHost),
     () => makeBrowserAutomationHost({}),
@@ -1919,6 +1921,38 @@ export const makeAgentGateway = Effect.gen(function* () {
               environment,
               connections,
               requireThreadShell,
+              delegateToRepo: (delegation) =>
+                Effect.gen(function* () {
+                  const cwd = yield* resolveWorkspaceRoot({
+                    callerThreadId: delegation.callerThreadId,
+                  } as ToolContext);
+                  if (!cwd)
+                    return yield* Effect.fail(
+                      new Error("This chat has no repository to send to the other computer."),
+                    );
+                  const host = yield* Effect.promise(() =>
+                    offload.hostForEnvironment(delegation.environmentId),
+                  );
+                  if (!host)
+                    return yield* Effect.fail(
+                      new Error("That computer is not set up for offload on this Mac."),
+                    );
+                  const job = yield* Effect.tryPromise({
+                    try: () =>
+                      offload.start({
+                        cwd,
+                        hostId: host.id,
+                        prompt: delegation.prompt,
+                        modelSelection: delegation.target,
+                        sourceThreadId: delegation.callerThreadId,
+                      }),
+                    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+                  });
+                  return {
+                    threadId: decodeURIComponent(new URL(job.url).pathname.slice(1)),
+                    hostLabel: job.hostLabel,
+                  };
+                }),
               appendThreadCreationRecap: (input) =>
                 appendThreadCreationRecap(orchestrationEngine, input),
               assertRemoteWriteAllowed: (callerThreadId) =>

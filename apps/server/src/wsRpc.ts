@@ -2469,7 +2469,9 @@ const makeWsRpcHandlersLayer = () =>
           rpcEffect(
             requireOwnerRole.pipe(
               Effect.andThen(
-                listRemoteChildren.pipe(Effect.provideService(SqlClient.SqlClient, sql)),
+                listRemoteChildren(() => offloadClient.remoteJobs()).pipe(
+                  Effect.provideService(SqlClient.SqlClient, sql),
+                ),
               ),
             ),
             "Failed to list chats started on other machines",

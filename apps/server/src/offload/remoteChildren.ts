@@ -1,7 +1,7 @@
 // FILE: remoteChildren.ts
-// Purpose: Chats an agent on this Mac started on another machine, read back from the
-// "created" recap the gateway appends to the parent chat, so the sidebar can file them
-// under that chat instead of only under the other machine's folder.
+// Purpose: Chats this Mac started on other machines, for the sidebar to file under the repo
+// (and the chat) they came from. Two sources: the offload jobs this Mac stored, which know the
+// repo, and the "created" recap the gateway appends to a parent chat for tool-made remote chats.
 import type { OffloadRemoteChild } from "@synara/contracts";
 import { Effect } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
@@ -32,6 +32,8 @@ export function remoteChildrenFromRecap(row: {
     return [
       {
         parentThreadId: row.threadId,
+        projectCwd: null,
+        hostId: null,
         environmentId: text(thread.environmentId) ?? environmentId,
         hostName,
         threadId,
@@ -42,22 +44,32 @@ export function remoteChildrenFromRecap(row: {
   });
 }
 
-export const listRemoteChildren = Effect.gen(function* () {
-  const sql = yield* SqlClient.SqlClient;
-  const rows = yield* sql<{ threadId: string; payloadJson: string; createdAt: string }>`
-    SELECT thread_id AS "threadId", payload_json AS "payloadJson", created_at AS "createdAt"
-    FROM projection_thread_activities
-    WHERE kind = 'synara.threads.created'
-      AND json_extract(payload_json, '$.environmentId') IS NOT NULL
-    ORDER BY created_at ASC
-  `;
+/** Jobs know the repo; a recap only knows the parent chat. The job wins when both name a chat. */
+export function mergeRemoteChildren(
+  jobs: readonly OffloadRemoteChild[],
+  recaps: readonly OffloadRemoteChild[],
+): OffloadRemoteChild[] {
   const seen = new Set<string>();
-  // A replayed recap names the same chat again; keep the first.
-  const children = rows.flatMap(remoteChildrenFromRecap).filter((child) => {
+  return [...jobs, ...recaps].filter((child) => {
     const key = `${child.environmentId}:${child.threadId}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
   });
-  return { children };
-});
+}
+
+export const listRemoteChildren = (jobs: () => Promise<readonly OffloadRemoteChild[]>) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ threadId: string; payloadJson: string; createdAt: string }>`
+      SELECT thread_id AS "threadId", payload_json AS "payloadJson", created_at AS "createdAt"
+      FROM projection_thread_activities
+      WHERE kind = 'synara.threads.created'
+        AND json_extract(payload_json, '$.environmentId') IS NOT NULL
+      ORDER BY created_at ASC
+    `;
+    const fromJobs = yield* Effect.promise(() => jobs()).pipe(
+      Effect.catch(() => Effect.succeed([] as readonly OffloadRemoteChild[])),
+    );
+    return { children: mergeRemoteChildren(fromJobs, rows.flatMap(remoteChildrenFromRecap)) };
+  });

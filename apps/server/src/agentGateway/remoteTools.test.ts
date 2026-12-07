@@ -102,7 +102,10 @@ const createdThread = (threadId: string) => ({
   link: `thread://${threadId}`,
   status: "task_dispatched",
 });
-function setup(entry = tool()) {
+function setup(
+  entry = tool(),
+  delegateToRepo?: NonNullable<Parameters<typeof makeRemoteAwareTools>[0]["delegateToRepo"]>,
+) {
   const lifetime = new AbortController();
   const dispatched: OrchestrationCommand[] = [];
   const engine = {
@@ -120,6 +123,7 @@ function setup(entry = tool()) {
     tools: [entry],
     assertRemoteWriteAllowed: () => Effect.void,
     appendThreadCreationRecap: (input) => appendThreadCreationRecap(engine, input),
+    ...(delegateToRepo ? { delegateToRepo } : {}),
     environment: remoteTestEnvironment("book"),
     connections,
     requireThreadShell: () =>
@@ -307,6 +311,47 @@ describe("remote Synara agent tools", () => {
       }),
     );
     expect(dispatched[2]?.commandId).not.toBe(recap.commandId);
+  });
+  it("runs a remote task in the caller's repo when no remote project is named", async () => {
+    const delegate = vi.fn(() => Effect.succeed({ threadId: "t-remote", hostLabel: "Mini" }));
+    const { run, connections, dispatched } = setup(tool("synara_create_threads", true), delegate);
+    const args = {
+      environmentId: "mini",
+      requestId: "r1",
+      threads: [{ prompt: "Fix it", target: { provider: "codex", model: "gpt-5.6-terra" } }],
+    };
+    const result = payload(await run(args));
+    expect(delegate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        environmentId: "mini",
+        callerThreadId: "same-id",
+        prompt: "Fix it",
+        target: expect.objectContaining({ provider: "codex", model: "gpt-5.6-terra" }),
+      }),
+    );
+    expect(connections.call).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      environmentId: "mini",
+      createdCount: 1,
+      threadIds: ["t-remote"],
+    });
+    expect(dispatched).toHaveLength(1);
+    // The same request id reuses the task instead of sending the repo again.
+    await run(args);
+    expect(delegate).toHaveBeenCalledTimes(1);
+  });
+  it("forwards a creation that names a remote project", async () => {
+    const delegate = vi.fn(() => Effect.succeed({ threadId: "x", hostLabel: "Mini" }));
+    const { run, connections } = setup(tool("synara_create_thread", true), delegate);
+    await run({
+      environmentId: "mini",
+      requestId: "r2",
+      projectId: "remote-project",
+      prompt: "Hi",
+      target: { provider: "codex", model: "gpt-5.6-terra" },
+    });
+    expect(delegate).not.toHaveBeenCalled();
+    expect(connections.call).toHaveBeenCalledTimes(1);
   });
   it("records no recap when a forwarded creation fails", async () => {
     const { run, connections, dispatched } = setup(tool("synara_create_threads", true));

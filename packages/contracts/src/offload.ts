@@ -152,7 +152,11 @@ export type OffloadChatsResult = typeof OffloadChatsResult.Type;
 
 /** A chat an agent on this Mac started on another machine, filed under the chat that started it. */
 export const OffloadRemoteChild = Schema.Struct({
-  parentThreadId: Schema.String,
+  /** The Mac chat that started it; null when it was started from the project, not a chat. */
+  parentThreadId: Schema.NullOr(Schema.String),
+  /** The Mac repo it was sent from; null when only the creation recap is known. */
+  projectCwd: Schema.NullOr(Schema.String),
+  hostId: Schema.NullOr(Schema.String),
   environmentId: Schema.String,
   hostName: Schema.String,
   threadId: Schema.String,

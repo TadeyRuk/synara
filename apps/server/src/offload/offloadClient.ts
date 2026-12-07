@@ -425,6 +425,41 @@ export function makeOffloadClient(baseDir: string, deps: OffloadClientDeps = {})
           throw error;
         }
       }),
+    /** The configured machine a workspace environment belongs to, if any. */
+    hostForEnvironment: async (environmentId: string) => {
+      const host = (await hosts()).find(
+        (entry) => entry.workspace?.environmentId === environmentId,
+      );
+      return host ? { id: host.id, label: host.label } : null;
+    },
+    /** Every chat this Mac sent to another machine, with the repo and chat it came from. */
+    remoteJobs: async () => {
+      const configured = await hosts();
+      return (await jobs()).flatMap((job) => {
+        const host = configured.find((entry) => entry.id === job.hostId);
+        const environmentId = host?.workspace?.environmentId;
+        const threadId = (() => {
+          try {
+            return decodeURIComponent(new URL(job.url).pathname.slice(1));
+          } catch {
+            return "";
+          }
+        })();
+        if (!environmentId || !threadId) return [];
+        return [
+          {
+            hostId: job.hostId,
+            hostName: job.hostLabel,
+            environmentId,
+            threadId,
+            title: job.title,
+            createdAt: job.createdAt,
+            projectCwd: job.root,
+            parentThreadId: job.sourceThreadId ?? null,
+          },
+        ];
+      });
+    },
     chats: async (): Promise<OffloadChatsResult> => {
       const [configured, platforms] = await Promise.all([hosts(), readTailnetPlatforms()]);
       return {

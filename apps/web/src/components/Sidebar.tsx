@@ -1,5 +1,10 @@
 import { CanvasIcon } from "~/lib/icons";
-import { SidebarRemoteChildRows, useRemoteChildrenByParent } from "./SidebarRemoteChildRows";
+import {
+  SidebarRemoteChildRows,
+  SidebarRemoteProjectRow,
+  useRemoteSidebarChats,
+  type RemoteSidebarRow,
+} from "./SidebarRemoteChildRows";
 import {
   dispatchSelectedWorkspaceChatCreation,
   openWorkspacePath,
@@ -33,7 +38,7 @@ import { readExecutionContext } from "~/lib/hosts/executionContext";
 import { checkoutKey, type CheckoutRef } from "~/lib/projectCatalog/model";
 import { APP_RAIL_LABEL_KEYS } from "./AppRail";
 import { PR_STATE_LABEL_KEYS } from "./pullRequest/pullRequestStatePresentation";
-import { THREAD_STATUS_LABEL_KEYS } from "./Sidebar.logic";
+import { mergeRemoteProjectRows, THREAD_STATUS_LABEL_KEYS } from "./Sidebar.logic";
 import { useProjectImportDialogStore } from "~/projectImport/projectImportDialogStore";
 // FILE: Sidebar.tsx
 // Purpose: Renders the project/thread sidebar, including row status, sorting, and thread actions.
@@ -342,7 +347,6 @@ import { SIDEBAR_PANEL_TITLE_CLASS_NAME, SidebarPanelTitle } from "./SidebarPane
 import { SidebarMetaChipStack } from "./SidebarMetaChip";
 import { SidebarRowHoverActions } from "./SidebarRowHoverActions";
 import { SidebarSectionToolbar } from "./SidebarSectionToolbar";
-import { OffloadSidebarSection } from "./OffloadSidebarSection";
 import { SidebarGlyph, sidebarGlyphClass } from "./sidebarGlyphs";
 import { SidebarStatusTrailingGlyph } from "./SidebarStatusTrailingGlyph";
 import { ThreadArchiveActionButton } from "./ThreadArchiveActionButton";
@@ -2006,7 +2010,7 @@ export default function Sidebar() {
   const nestChildThreads = appSettings.nestAgentCreatedThreads;
   const sidebarMachines = useSidebarMachines();
   // Parents whose agent-created children are folded away (default empty = expanded).
-  const remoteChildrenByParent = useRemoteChildrenByParent();
+  const remoteChats = useRemoteSidebarChats();
   const [collapsedChildParentIds, setCollapsedChildParentIds] = useState<ReadonlySet<ThreadId>>(
     () => new Set(),
   );
@@ -6739,7 +6743,7 @@ export default function Sidebar() {
     });
 
     const localChildCount = nesting?.childCount ?? 0;
-    const remoteChildren = remoteChildrenByParent.get(thread.id);
+    const remoteChildren = remoteChats.byParent.get(thread.id);
     const childCount = localChildCount + (remoteChildren?.length ?? 0);
     const childrenCollapsed = nesting?.childrenCollapsed ?? collapsedChildParentIds.has(thread.id);
     const rowNesting = { ...nesting, childCount, childrenCollapsed };
@@ -6886,7 +6890,8 @@ export default function Sidebar() {
         </SidebarMenuSubItem>
         {childrenCollapsed ? null : (
           <SidebarRemoteChildRows
-            remoteChildren={remoteChildren}
+            rows={remoteChildren}
+            onOpen={remoteChats.open}
             parentDepth={nestDepth}
             parentIsLastChild={nesting?.isLastChild === true}
             parentGuideContinues={nesting?.guideContinues ?? []}
@@ -6959,6 +6964,19 @@ export default function Sidebar() {
     );
   }
 
+  // Remote chats started from this project's repo that no local chat adopts as its child.
+  function remoteRowsForProject(projectCwd: string): readonly RemoteSidebarRow[] {
+    const cwd = normalizeSidebarProjectThreadListCwd(projectCwd);
+    return remoteChats.rows.filter((row) => {
+      const parent = row.child.parentThreadId;
+      if (parent && sidebarThreadSummaryById[parent]) return false;
+      return (
+        row.child.projectCwd !== null &&
+        normalizeSidebarProjectThreadListCwd(row.child.projectCwd) === cwd
+      );
+    });
+  }
+
   // A project's thread rows plus its show more/less paging. Shared by the tree's folder
   // disclosure and the rail layout's Spaces drill-in.
   function renderProjectThreadList(
@@ -6974,8 +6992,22 @@ export default function Sidebar() {
     } = projectSidebarData;
     return (
       <>
-        {visibleEntries.map((entry) =>
-          renderThreadRow(entry.thread, orderedProjectThreadIds, false, undefined, entry),
+        {mergeRemoteProjectRows(
+          visibleEntries,
+          remoteRowsForProject(project.cwd),
+          canShowMoreThreads,
+        ).map((item) =>
+          "row" in item ? (
+            <SidebarRemoteProjectRow key={item.row.key} row={item.row} onOpen={remoteChats.open} />
+          ) : (
+            renderThreadRow(
+              item.entry.thread,
+              orderedProjectThreadIds,
+              false,
+              undefined,
+              item.entry,
+            )
+          ),
         )}
 
         {(canShowMoreThreads || canShowLessThreads) && (
@@ -9007,9 +9039,7 @@ export default function Sidebar() {
                 </div>
               </SidebarGroup>
             ) : null}
-            {!isOnSettings && !isOnGroups && !showRailSpacesPanel && !showRailAutomationsPanel ? (
-              <OffloadSidebarSection />
-            ) : null}
+            {remoteChats.dialog}
           </SidebarContent>
 
           <SidebarFooter
