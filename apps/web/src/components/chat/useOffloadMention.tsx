@@ -2,7 +2,7 @@
 // Purpose: Sends "@machine task" messages to that machine instead of the local agent.
 import { PROVIDER_DISPLAY_NAMES, type ModelSelection } from "@synara/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { type RefObject, useCallback, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 
 import { readNativeApi } from "../../nativeApi";
 import { offloadChatsQueryOptions } from "../offloadChats";
@@ -25,6 +25,13 @@ export function useOffloadMention(input: {
   const queryClient = useQueryClient();
   const [conversation, setConversation] = useState<OffloadChatTarget | null>(null);
   const busy = useRef(false);
+  // The remote chat this draft's first "Run on" message started; later messages reply to it
+  // so the agent keeps one live session instead of starting a new one each time.
+  const bound = useRef<{ hostId: string; threadId: string; label: string } | null>(null);
+  const boundTo = runOn?.hostId ?? null;
+  useEffect(() => {
+    bound.current = null;
+  }, [boundTo, threadId]);
 
   /** Null when the message is not for another machine. */
   const sendToMachine = useCallback(
@@ -36,8 +43,10 @@ export function useOffloadMention(input: {
         .ensureQueryData(offloadChatsQueryOptions())
         .catch(() => ({ hosts: [] }));
       // An explicit @machine in the text wins over the picked machine.
+      const parsed = parseOffloadMention(prompt, known.hosts);
+      const explicitMention = parsed !== null;
       const mention =
-        parseOffloadMention(prompt, known.hosts) ??
+        parsed ??
         (targeted
           ? { machine: { id: targeted.hostId, label: targeted.label }, task: prompt.trim() }
           : null);
@@ -53,6 +62,29 @@ export function useOffloadMention(input: {
       // Attachments only exist on this computer, so sending without them would lose them.
       if (hasAttachments)
         return refuse("Remove the attachments first. Only text can be offloaded.");
+      const existing =
+        !explicitMention && bound.current?.hostId === machine.id ? bound.current : null;
+      if (existing) {
+        busy.current = true;
+        try {
+          await api.offload.act({
+            hostId: existing.hostId,
+            threadId: existing.threadId,
+            action: { kind: "reply", text: task },
+          });
+          if (promptRef.current.trim() === prompt.trim()) clearPrompt();
+          void queryClient.invalidateQueries({ queryKey: ["offload"] });
+          busy.current = false;
+          return true;
+        } catch (cause) {
+          busy.current = false;
+          return refuse(
+            cause instanceof Error
+              ? `${cause.message} Open the chat in the sidebar to continue it.`
+              : "Could not reach that chat. Open it in the sidebar to continue it.",
+          );
+        }
+      }
       busy.current = true;
       const provider = offloadProviderFor(modelSelection);
       toastManager.add({
@@ -78,7 +110,14 @@ export function useOffloadMention(input: {
             : {}),
         });
         void queryClient.invalidateQueries({ queryKey: ["offload"] });
-        setConversation(offloadTarget(job));
+        const target = offloadTarget(job);
+        if (targeted && !explicitMention)
+          bound.current = {
+            hostId: target.hostId,
+            threadId: target.threadId,
+            label: machine.label,
+          };
+        setConversation(target);
         busy.current = false;
         return true;
       } catch (cause) {
