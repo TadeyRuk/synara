@@ -561,6 +561,7 @@ export function rateLimitWindowDisplayLabel(label: string, translate: typeof t =
     Weekly: "settings:usageWindowWeekly",
     Daily: "settings:usageWindowDaily",
     Current: "settings:usageWindowCurrent",
+    Credits: "settings:usageWindowCredits",
     "Usage credits": "settings:usageWindowCredits",
   };
   const key = Object.hasOwn(keys, label) ? keys[label] : undefined;
