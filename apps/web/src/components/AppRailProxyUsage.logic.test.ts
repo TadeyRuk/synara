@@ -100,7 +100,7 @@ describe("railProxyUsageRows", () => {
       { id: "5h", label: "5h", remainingPercent: 70 },
       { id: "weekly", label: "Weekly", remainingPercent: 20 },
     ]);
-    expect(result.primaryRow).toEqual({ id: "peak", label: "peak", remainingPercent: 20 });
+    expect(result.primaryRow).toEqual({ id: "peak", label: "Weekly", remainingPercent: 20 });
     expect(result.unavailable).toBe(false);
     expect(selectRailUsageRows(result.rows, result.primaryRow, "both").map(({ id }) => id)).toEqual(
       ["weekly", "5h"],
@@ -125,13 +125,16 @@ describe("railProxyUsageRows", () => {
     ]);
   });
 
-  it("falls back to the tightest other window", () => {
+  it("keeps a credits or other window and falls back to it when 5h and week are absent", () => {
     const result = railProxyUsageRows(
-      account("x1", { limits: [{ window: "monthly", usedPercent: 40 }] }),
+      account("x1", { limits: [{ window: "Credits", usedPercent: 40 }] }),
     );
-    expect(result.rows).toEqual([]);
+    expect(result.rows).toEqual([{ id: "Credits", label: "Credits", remainingPercent: 60 }]);
     expect(selectRailUsageRows(result.rows, result.primaryRow, "weekly")).toEqual([
-      { id: "peak", label: "peak", remainingPercent: 60 },
+      { id: "peak", label: "Credits", remainingPercent: 60 },
+    ]);
+    expect(selectRailUsageRows(result.rows, result.primaryRow, "fiveHour")).toEqual([
+      { id: "peak", label: "Credits", remainingPercent: 60 },
     ]);
   });
 

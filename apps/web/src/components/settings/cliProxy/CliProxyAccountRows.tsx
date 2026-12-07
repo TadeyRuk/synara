@@ -1,6 +1,6 @@
 // FILE: CliProxyAccountRows.tsx
 // Purpose: One CLI proxy provider's group on the proxy detail page: a header with its glyph,
-//          name and account count, and a row per account with its state and two usage lines.
+//          name and account count, and a row per account with its state and the windows it reported.
 // Layer: Settings UI
 // Exports: CliProxyProviderGroupSection, CliProxyAccountRow
 
@@ -20,6 +20,7 @@ import {
   ZapIcon,
   type LucideIcon,
 } from "~/lib/icons";
+import { rateLimitWindowDisplayLabel } from "~/lib/rateLimits";
 import { cn } from "~/lib/utils";
 import {
   SETTINGS_PANEL_SECTION_CLASS_NAME,
@@ -34,8 +35,8 @@ import {
   CLI_PROXY_STATE_ICON,
   cliProxyProviderPresentation,
   formatCliProxyReset,
+  type AccountGauge,
   type CliProxyStateIcon,
-  type UsageGaugeValue,
 } from "./cliProxyUsage.logic";
 
 const STATE_ICON_COMPONENT: Record<CliProxyStateIcon, LucideIcon> = {
@@ -56,30 +57,32 @@ const STATE_LABEL_KEY = {
   "needs-sign-in": "settings:cliProxy_stateNeedsSignIn",
 } as const satisfies Record<CliProxyAccount["state"], string>;
 
+function isPeriodWindow(gauge: AccountGauge): boolean {
+  return gauge.label === "Weekly" || gauge.label === "Credits" || gauge.label === "Daily";
+}
+
 function CliProxyGauge({
   icon: Icon,
-  label,
+  name,
   gauge,
 }: {
   icon: LucideIcon;
-  label: string;
-  gauge: UsageGaugeValue | null;
+  name: string;
+  gauge: AccountGauge | null;
 }) {
-  const { t } = useTranslation();
   const { settings } = useAppSettings();
   const reset = gauge ? formatCliProxyReset(gauge.resetsAt, settings.timestampFormat) : "";
+  const caption = gauge ? (reset ? `${name} · ${reset}` : name) : name;
   return (
     <span className="flex min-w-0 flex-col gap-1">
       <span className="flex items-center gap-1.5 text-ui-xs text-muted-foreground">
         <Icon className="size-3 shrink-0" aria-hidden />
-        <span className="min-w-0 flex-1 truncate">
-          {gauge ? reset : t("settings:cliProxy_notUsedYet")}
-        </span>
+        <span className="min-w-0 flex-1 truncate">{caption}</span>
         <span className={cn("tabular-nums", gauge ? "font-medium text-foreground" : "")}>
           {gauge ? `${Math.round(gauge.percent)}%` : "—"}
         </span>
       </span>
-      <UsageLineGauge label={label} percent={gauge?.percent} />
+      <UsageLineGauge label={name} percent={gauge?.percent} />
     </span>
   );
 }
@@ -88,6 +91,7 @@ export function CliProxyAccountRow({ account }: { account: CliProxyAccount }) {
   const { t } = useTranslation();
   const gauges = accountGauges(account);
   const StateIcon = STATE_ICON_COMPONENT[CLI_PROXY_STATE_ICON[account.state]];
+  const columns = gauges.length > 1 ? "grid-cols-2" : "grid-cols-1";
   return (
     <div className="flex min-h-13 flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2">
       <span className="flex min-w-0 flex-1 basis-40 flex-col">
@@ -99,17 +103,19 @@ export function CliProxyAccountRow({ account }: { account: CliProxyAccount }) {
           {t(STATE_LABEL_KEY[account.state])}
         </span>
       </span>
-      <span className="grid min-w-0 flex-1 basis-64 grid-cols-2 gap-3.5">
-        <CliProxyGauge
-          icon={ClockIcon}
-          label={t("settings:cliProxy_fiveHourUsed")}
-          gauge={gauges.fiveHour}
-        />
-        <CliProxyGauge
-          icon={CalendarIcon}
-          label={t("settings:cliProxy_weekUsed")}
-          gauge={gauges.week}
-        />
+      <span className={cn("grid min-w-0 flex-1 basis-64 gap-3.5", columns)}>
+        {gauges.length === 0 ? (
+          <CliProxyGauge icon={ClockIcon} name={t("settings:cliProxy_notUsedYet")} gauge={null} />
+        ) : (
+          gauges.map((gauge) => (
+            <CliProxyGauge
+              key={`${gauge.window}:${gauge.label}`}
+              icon={isPeriodWindow(gauge) ? CalendarIcon : ClockIcon}
+              name={rateLimitWindowDisplayLabel(gauge.label, t)}
+              gauge={gauge}
+            />
+          ))
+        )}
       </span>
     </div>
   );

@@ -49,9 +49,14 @@ export interface UsageGaugeValue {
   readonly resetsAt?: string | undefined;
 }
 
-export interface AccountGauges {
-  readonly fiveHour: UsageGaugeValue | null;
-  readonly week: UsageGaugeValue | null;
+/** One window the account actually reported. Rows draw these, not a fixed 5h-and-week pair. */
+export interface AccountGauge {
+  /** The limit's own window name. */
+  readonly window: string;
+  /** Canonical short name: "5h", "Weekly", "Credits", or the provider's own window. */
+  readonly label: string;
+  readonly percent: number;
+  readonly resetsAt?: string | undefined;
 }
 
 function toGauge(limit: ServerProviderUsageLimit | undefined): UsageGaugeValue | null {
@@ -69,12 +74,32 @@ function isWeekLimit(limit: ServerProviderUsageLimit): boolean {
   );
 }
 
-/** The two lines every row draws: the 5 hour window on top, the week below. */
-export function accountGauges(account: Pick<CliProxyAccount, "limits">): AccountGauges {
-  return {
-    fiveHour: toGauge(account.limits.find(isFiveHourLimit)),
-    week: toGauge(account.limits.find(isWeekLimit)),
-  };
+function gaugeLabel(limit: ServerProviderUsageLimit): string {
+  if (isFiveHourLimit(limit)) return "5h";
+  if (isWeekLimit(limit)) return "Weekly";
+  if (limit.window.toLowerCase() === "credits") return "Credits";
+  return limit.window;
+}
+
+/**
+ * Every window the account reported, in the order it reported them. An account with only a
+ * weekly or credits window gets that one line; an account that reported nothing gets none.
+ */
+export function accountGauges(
+  account: Pick<CliProxyAccount, "limits">,
+): ReadonlyArray<AccountGauge> {
+  const gauges: AccountGauge[] = [];
+  for (const limit of account.limits) {
+    const gauge = toGauge(limit);
+    if (!gauge) continue;
+    gauges.push({
+      window: limit.window,
+      label: gaugeLabel(limit),
+      percent: gauge.percent,
+      ...(gauge.resetsAt !== undefined ? { resetsAt: gauge.resetsAt } : {}),
+    });
+  }
+  return gauges;
 }
 
 /** Usage rows already derived for one of Synara's own accounts, as the limits the proxy uses. */
@@ -242,7 +267,7 @@ export interface UsagePopoverRow {
   readonly name: string;
   readonly source: "own" | "proxy";
   readonly state: CliProxyAccountState | null;
-  readonly gauges: AccountGauges;
+  readonly gauges: ReadonlyArray<AccountGauge>;
   readonly peak: number | null;
 }
 

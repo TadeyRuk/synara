@@ -9,7 +9,6 @@ import type { RailUsageRingRow } from "./AppRailUsage.logic";
 import {
   accountGauges,
   cliProxyProviderPresentation,
-  peakPercent,
 } from "./settings/cliProxy/cliProxyUsage.logic";
 
 /** Proxy providers whose accounts get a ring before the user picks any. */
@@ -78,7 +77,7 @@ export function resolveRailProxyAccounts(
 export interface RailProxyUsageRows {
   /** The account windows, named like Synara's own rows so the ring picks them the same way. */
   readonly rows: ReadonlyArray<RailUsageRingRow>;
-  /** The tightest window, for an account that reports neither 5h nor week. */
+  /** The tightest window, used when the account reports neither 5h nor week. */
   readonly primaryRow: RailUsageRingRow | null;
   /** Signed out, turned off, or nothing reported: the ring stays, dimmed and empty. */
   readonly unavailable: boolean;
@@ -87,16 +86,19 @@ export interface RailProxyUsageRows {
 /** A proxy account's used-percent limits → the remaining-quota rows a rail ring draws. */
 export function railProxyUsageRows(account: CliProxyAccount): RailProxyUsageRows {
   const gauges = accountGauges(account);
-  const rows: RailUsageRingRow[] = [];
-  if (gauges.fiveHour) {
-    rows.push({ id: "5h", label: "5h", remainingPercent: 100 - gauges.fiveHour.percent });
-  }
-  if (gauges.week) {
-    rows.push({ id: "weekly", label: "Weekly", remainingPercent: 100 - gauges.week.percent });
-  }
-  const peak = peakPercent(account);
+  const rows: RailUsageRingRow[] = gauges.map((gauge) => ({
+    id: gauge.label === "5h" ? "5h" : gauge.label === "Weekly" ? "weekly" : gauge.window,
+    label: gauge.label,
+    remainingPercent: 100 - gauge.percent,
+  }));
+  const tightest = gauges.reduce<(typeof gauges)[number] | null>(
+    (best, gauge) => (best === null || gauge.percent > best.percent ? gauge : best),
+    null,
+  );
   const primaryRow =
-    peak === null ? null : { id: "peak", label: "peak", remainingPercent: 100 - peak };
+    tightest === null
+      ? null
+      : { id: "peak", label: tightest.label, remainingPercent: 100 - tightest.percent };
   return {
     rows,
     primaryRow,

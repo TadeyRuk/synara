@@ -1,7 +1,7 @@
 // FILE: AppRailUsageOverview.tsx
 // Purpose: The rail's usage overview card: one section per provider, Synara's own accounts and the
-//          CLI proxy's accounts together, each row with two thin usage lines (5 hour on top,
-//          week below) and its busiest window as a percentage. Long sections fold into "N more".
+//          CLI proxy's accounts together. Each row draws the windows that account reported
+//          and its busiest window as a percentage. Long sections fold into "N more".
 // Layer: App shell component
 // Exports: AppRailUsageOverview (rail button + hover card), UsageOverviewCard
 
@@ -10,15 +10,9 @@ import { resolveProviderUsageSummary } from "~/hooks/useProviderUsageSummary";
 import { useMemo, useState } from "react";
 
 import { useTranslation } from "~/i18n";
-import {
-  ArrowRightIcon,
-  CalendarIcon,
-  ChipIcon,
-  ClockIcon,
-  SettingsIcon,
-  ZapIcon,
-} from "~/lib/icons";
+import { ArrowRightIcon, ChipIcon, SettingsIcon, ZapIcon } from "~/lib/icons";
 import { deriveProviderUsageDisplayRows } from "~/lib/providerUsageDisplay";
+import { rateLimitWindowDisplayLabel } from "~/lib/rateLimits";
 import { cn } from "~/lib/utils";
 
 import { appRailButtonClassName } from "./AppRail";
@@ -76,15 +70,26 @@ function UsageOverviewRow({ row }: { row: UsagePopoverRow }) {
           </span>
         ) : null}
       </span>
-      <span className="flex w-24 shrink-0 flex-col gap-[3px]">
-        <UsageLineGauge
-          label={t("settings:cliProxy_fiveHourUsed")}
-          percent={row.gauges.fiveHour?.percent}
-        />
-        <UsageLineGauge
-          label={t("settings:cliProxy_weekUsed")}
-          percent={row.gauges.week?.percent}
-        />
+      <span className="flex w-36 shrink-0 flex-col justify-center gap-[3px]">
+        {row.gauges.length === 0 ? (
+          <span className="text-right text-ui-xs text-muted-foreground">—</span>
+        ) : (
+          row.gauges.map((gauge) => {
+            const name = rateLimitWindowDisplayLabel(gauge.label, t);
+            return (
+              <span
+                key={`${gauge.window}:${gauge.label}`}
+                className="flex min-w-0 items-center gap-1.5"
+                title={name}
+              >
+                <span className="w-14 shrink-0 truncate text-[10px] leading-none text-muted-foreground">
+                  {gauge.label}
+                </span>
+                <UsageLineGauge className="min-w-0 flex-1" label={name} percent={gauge.percent} />
+              </span>
+            );
+          })
+        )}
       </span>
       <span
         className={cn(
@@ -149,20 +154,6 @@ export function UsageOverviewCard({
     <div className="flex max-h-[70vh] flex-col">
       <div className="flex items-center gap-3 px-3 pt-2.5 pb-1.5">
         <h2 className="flex-1 text-ui font-medium text-foreground">{t("chat:general_usage")}</h2>
-        <span
-          className="flex items-center gap-1 text-ui-xs text-muted-foreground"
-          title={t("settings:cliProxy_topLine")}
-        >
-          <ClockIcon className="size-3" aria-hidden />
-          {t("settings:cliProxy_fiveHourShort")}
-        </span>
-        <span
-          className="flex items-center gap-1 text-ui-xs text-muted-foreground"
-          title={t("settings:cliProxy_bottomLine")}
-        >
-          <CalendarIcon className="size-3" aria-hidden />
-          {t("settings:cliProxy_weekShort")}
-        </span>
         {onOpenProxySettings ? (
           <IconButton
             variant="ghost"

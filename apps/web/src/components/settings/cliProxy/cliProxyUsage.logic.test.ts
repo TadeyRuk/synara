@@ -55,21 +55,32 @@ describe("peakPercent and accountGauges", () => {
     expect(peakPercent(account("a", [{ window: "5h" }]))).toBeNull();
   });
 
-  it("finds the 5 hour and week lines by duration or name", () => {
+  it("names the 5 hour and week lines by duration or name, in reported order", () => {
     const gauges = accountGauges(
       account("a", [
         { window: "Weekly", usedPercent: 40 },
         { window: "x", usedPercent: 10, windowDurationMins: 300 },
       ]),
     );
-    expect(gauges.fiveHour?.percent).toBe(10);
-    expect(gauges.week?.percent).toBe(40);
+    expect(gauges.map((gauge) => [gauge.label, gauge.percent])).toEqual([
+      ["Weekly", 40],
+      ["5h", 10],
+    ]);
   });
 
-  it("leaves a missing window empty and clamps out-of-range values", () => {
-    const gauges = accountGauges(account("a", [FIVE(130)]));
-    expect(gauges.fiveHour?.percent).toBe(100);
-    expect(gauges.week).toBeNull();
+  it("draws only the windows an account reported", () => {
+    const gauges = accountGauges(
+      account("a", [{ window: "Credits", usedPercent: 130, resetsAt: "2026-12-10T00:00:00.000Z" }]),
+    );
+    expect(gauges).toEqual([
+      {
+        window: "Credits",
+        label: "Credits",
+        percent: 100,
+        resetsAt: "2026-12-10T00:00:00.000Z",
+      },
+    ]);
+    expect(accountGauges(account("a"))).toEqual([]);
   });
 });
 
@@ -84,8 +95,10 @@ describe("limitsFromRateLimitRows", () => {
       { window: "Weekly", usedPercent: 41, windowDurationMins: 10_080 },
     ]);
     const gauges = accountGauges({ limits });
-    expect(gauges.fiveHour?.percent).toBe(87);
-    expect(gauges.week?.percent).toBe(41);
+    expect(gauges.map((gauge) => [gauge.label, gauge.percent])).toEqual([
+      ["5h", 87],
+      ["Weekly", 41],
+    ]);
   });
 });
 

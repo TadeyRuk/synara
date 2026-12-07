@@ -1,7 +1,7 @@
 // FILE: AppRailProxyUsageRing.tsx
 // Purpose: One CLI proxy account as an app rail usage ring: the provider glyph with a proxy
 //          mark inside the same remaining-quota ring Synara's own accounts use, and a hover
-//          card with the account's state and 5 hour / week lines.
+//          card with the account's state and the windows it reported.
 // Layer: App shell component
 
 import type { RailUsageWindow } from "~/appSettings";
