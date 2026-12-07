@@ -254,6 +254,7 @@ import type {
   OffloadBringBackResult,
   OffloadChat,
   OffloadChatsResult,
+  OffloadRemoteChildrenResult,
   OffloadJob,
   OffloadListResult,
   OffloadStartInput,
@@ -1425,6 +1426,7 @@ export interface NativeApi {
     start: (input: OffloadStartInput) => Promise<OffloadJob>;
     bringBack: (input: { cwd: string; id: string }) => Promise<OffloadBringBackResult>;
     chats: () => Promise<OffloadChatsResult>;
+    remoteChildren: () => Promise<OffloadRemoteChildrenResult>;
     chat: (input: { hostId: string; threadId: string }) => Promise<OffloadChat>;
     act: (input: OffloadActInput) => Promise<{ ok: true }>;
   };

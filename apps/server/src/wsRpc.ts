@@ -244,6 +244,8 @@ import { consumeCodexResetCreditEffect, listProviderUsage } from "./providerUsag
 import { getProviderUsageSnapshot } from "./providerUsageSnapshot";
 import { ProfileStatsQuery } from "./profileStats";
 import { RecapStatsQuery } from "./recapStats";
+import { listRemoteChildren } from "./offload/remoteChildren";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { UsageAnalyticsQuery } from "./usageAnalyticsStats";
 import { ThreadSearchQuery } from "./threadSearch";
 import { redactSensitiveProcessArgs } from "./processArgumentRedaction";
@@ -602,6 +604,7 @@ const makeWsRpcHandlersLayer = () =>
       const githubInbox = yield* GitHubInboxService;
       const profileStatsQuery = yield* ProfileStatsQuery;
       const recapStatsQuery = yield* RecapStatsQuery;
+      const sql = yield* SqlClient.SqlClient;
       const usageAnalyticsQuery = yield* UsageAnalyticsQuery;
       const threadSearchQuery = yield* ThreadSearchQuery;
       const projectionReadModelQuery = yield* ProjectionSnapshotQuery;
@@ -2461,6 +2464,15 @@ const makeWsRpcHandlersLayer = () =>
           rpcEffect(
             requireOwnerRole.pipe(Effect.andThen(offloadCall(() => offloadClient.chats()))),
             "Failed to list chats on other machines",
+          ),
+        [WS_METHODS.offloadRemoteChildren]: () =>
+          rpcEffect(
+            requireOwnerRole.pipe(
+              Effect.andThen(
+                listRemoteChildren.pipe(Effect.provideService(SqlClient.SqlClient, sql)),
+              ),
+            ),
+            "Failed to list chats started on other machines",
           ),
         [WS_METHODS.offloadChat]: (input) =>
           rpcEffect(

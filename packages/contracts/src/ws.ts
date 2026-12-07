@@ -361,6 +361,7 @@ export const WS_METHODS = {
   offloadStart: "offload.start",
   offloadBringBack: "offload.bringBack",
   offloadChats: "offload.chats",
+  offloadRemoteChildren: "offload.remoteChildren",
   offloadChat: "offload.chat",
   offloadAct: "offload.act",
 
@@ -739,6 +740,7 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.offloadStart, OffloadStartInput),
   tagRequestBody(WS_METHODS.offloadBringBack, OffloadBringBackInput),
   tagRequestBody(WS_METHODS.offloadChats, Schema.Struct({})),
+  tagRequestBody(WS_METHODS.offloadRemoteChildren, Schema.Struct({})),
   tagRequestBody(WS_METHODS.offloadChat, OffloadChatInput),
   tagRequestBody(WS_METHODS.offloadAct, OffloadActInput),
 

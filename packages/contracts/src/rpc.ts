@@ -269,6 +269,7 @@ import {
   OffloadChat,
   OffloadChatInput,
   OffloadChatsResult,
+  OffloadRemoteChildrenResult,
   OffloadBringBackInput,
   OffloadBringBackResult,
   OffloadJob,
@@ -1258,6 +1259,12 @@ export const WsOffloadBringBackRpc = Rpc.make(WS_METHODS.offloadBringBack, {
 export const WsOffloadChatsRpc = Rpc.make(WS_METHODS.offloadChats, {
   payload: Schema.Struct({}),
   success: OffloadChatsResult,
+  error: WsRpcError,
+});
+
+export const WsOffloadRemoteChildrenRpc = Rpc.make(WS_METHODS.offloadRemoteChildren, {
+  payload: Schema.Struct({}),
+  success: OffloadRemoteChildrenResult,
   error: WsRpcError,
 });
 
@@ -2650,6 +2657,7 @@ export type WsFeatureRpc =
   | typeof WsShellOpenInEditorRpc
   | typeof WsGitGithubRepositoryRpc
   | typeof WsOffloadListRpc
+  | typeof WsOffloadRemoteChildrenRpc
   | typeof WsOffloadStartRpc
   | typeof WsOffloadBringBackRpc
   | typeof WsOffloadChatsRpc
@@ -2891,6 +2899,7 @@ const wsApplicationRpcGroup = RpcGroup.make(
   WsShellOpenInEditorRpc,
   WsGitGithubRepositoryRpc,
   WsOffloadListRpc,
+  WsOffloadRemoteChildrenRpc,
   WsOffloadStartRpc,
   WsOffloadBringBackRpc,
   WsOffloadChatsRpc,

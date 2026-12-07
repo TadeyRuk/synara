@@ -150,6 +150,22 @@ export const OffloadChatsResult = Schema.Struct({
 });
 export type OffloadChatsResult = typeof OffloadChatsResult.Type;
 
+/** A chat an agent on this Mac started on another machine, filed under the chat that started it. */
+export const OffloadRemoteChild = Schema.Struct({
+  parentThreadId: Schema.String,
+  environmentId: Schema.String,
+  hostName: Schema.String,
+  threadId: Schema.String,
+  title: Schema.String,
+  createdAt: Schema.String,
+});
+export type OffloadRemoteChild = typeof OffloadRemoteChild.Type;
+
+export const OffloadRemoteChildrenResult = Schema.Struct({
+  children: Schema.Array(OffloadRemoteChild),
+});
+export type OffloadRemoteChildrenResult = typeof OffloadRemoteChildrenResult.Type;
+
 export const OffloadChatInput = Schema.Struct({
   hostId: TrimmedNonEmptyString,
   threadId: RemoteThreadId,

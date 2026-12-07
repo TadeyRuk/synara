@@ -1,4 +1,5 @@
 import { CanvasIcon } from "~/lib/icons";
+import { SidebarRemoteChildRows, useRemoteChildrenByParent } from "./SidebarRemoteChildRows";
 import {
   dispatchSelectedWorkspaceChatCreation,
   openWorkspacePath,
@@ -103,6 +104,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type CSSProperties,
+  Fragment,
 } from "react";
 import {
   DndContext,
@@ -2004,6 +2006,7 @@ export default function Sidebar() {
   const nestChildThreads = appSettings.nestAgentCreatedThreads;
   const sidebarMachines = useSidebarMachines();
   // Parents whose agent-created children are folded away (default empty = expanded).
+  const remoteChildrenByParent = useRemoteChildrenByParent();
   const [collapsedChildParentIds, setCollapsedChildParentIds] = useState<ReadonlySet<ThreadId>>(
     () => new Set(),
   );
@@ -6735,142 +6738,164 @@ export default function Sidebar() {
       threadId: thread.id,
     });
 
-    const childCount = nesting?.childCount ?? 0;
-    const childrenCollapsed = nesting?.childrenCollapsed === true;
+    const localChildCount = nesting?.childCount ?? 0;
+    const remoteChildren = remoteChildrenByParent.get(thread.id);
+    const childCount = localChildCount + (remoteChildren?.length ?? 0);
+    const childrenCollapsed = nesting?.childrenCollapsed ?? collapsedChildParentIds.has(thread.id);
+    const rowNesting = { ...nesting, childCount, childrenCollapsed };
     return (
-      <SidebarMenuSubItem
-        key={thread.id}
-        data-thread-hover-anchor={hoverAnchorId}
-        className="group/thread-row w-full"
-        data-thread-item
-      >
-        {renderChildThreadStems(nesting, SIDEBAR_THREAD_ROW_PADDING_PX)}
-        {childCount > 0
-          ? renderChildThreadsChip({
-              threadId: thread.id,
-              count: childCount,
-              collapsed: childrenCollapsed,
-              glyphLeftPx: SIDEBAR_THREAD_ROW_PADDING_PX + nestDepth * SIDEBAR_CHILD_INDENT_PX,
-              overlaysGlyph: false,
-            })
-          : null}
-        <Tooltip>
-          <TooltipTrigger
-            {...SIDEBAR_HOVER_CARD_TRIGGER_PROPS}
-            render={
-              <SidebarMenuSubButton
-                render={<div role="button" tabIndex={0} />}
-                data-thread-entry-point={threadEntryPoint}
-                size="sm"
-                isActive={isActive}
-                aria-label={resolveThreadRowAriaLabel(thread)}
-                aria-description={prChip?.tooltip}
-                className={cn(
-                  resolveThreadRowClassName({
-                    isActive,
-                    isSelected,
-                    isSnoozeReminder: threadStatus?.label === "Reminder",
-                  }),
-                  topLevel ? "pl-2" : null,
-                  "pr-2",
-                )}
-                style={
-                  nestDepth > 0
-                    ? {
-                        paddingLeft:
-                          SIDEBAR_THREAD_ROW_PADDING_PX + nestDepth * SIDEBAR_CHILD_INDENT_PX,
-                      }
-                    : undefined
-                }
-                draggable
-                onDragStart={(event) => beginThreadDrag(event, thread.id)}
-                onDragEnd={endThreadDrag}
-                onClick={(event) => {
-                  handleThreadClick(event, thread.id, orderedProjectThreadIds);
-                }}
-                onPointerDown={(event) => primeThreadActivation(event, thread.id)}
-                onDoubleClick={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  openRenameThreadDialog(thread.id);
-                }}
-                onPointerUp={(event) => handleThreadRenamePointerUp(event, thread.id)}
-                onKeyDown={(event) => {
-                  if (event.key !== "Enter" && event.key !== " ") return;
-                  event.preventDefault();
-                  activateThreadRow(thread.id, event.currentTarget);
-                }}
-                onContextMenu={(event) => {
-                  event.preventDefault();
-                  // A right-click inside an active multi-selection acts on the whole
-                  // selection; anywhere else it drops the selection and targets the row.
-                  if (selectedThreadIds.size > 0 && selectedThreadIds.has(thread.id)) {
-                    void handleMultiSelectContextMenu({
+      <Fragment key={thread.id}>
+        <SidebarMenuSubItem
+          key={thread.id}
+          data-thread-hover-anchor={hoverAnchorId}
+          className="group/thread-row w-full"
+          data-thread-item
+        >
+          {renderChildThreadStems(
+            rowNesting,
+            topLevel ? PINNED_ROW_PADDING_PX : SIDEBAR_THREAD_ROW_PADDING_PX,
+          )}
+          {childCount > 0
+            ? renderChildThreadsChip({
+                threadId: thread.id,
+                count: childCount,
+                collapsed: childrenCollapsed,
+                glyphLeftPx:
+                  (topLevel ? PINNED_ROW_PADDING_PX : SIDEBAR_THREAD_ROW_PADDING_PX) +
+                  nestDepth * SIDEBAR_CHILD_INDENT_PX,
+                // Chat rows sit flush, so there is no gutter for the chip beside the glyph.
+                overlaysGlyph: topLevel,
+              })
+            : null}
+          <Tooltip>
+            <TooltipTrigger
+              {...SIDEBAR_HOVER_CARD_TRIGGER_PROPS}
+              render={
+                <SidebarMenuSubButton
+                  render={<div role="button" tabIndex={0} />}
+                  data-thread-entry-point={threadEntryPoint}
+                  size="sm"
+                  isActive={isActive}
+                  aria-label={resolveThreadRowAriaLabel(thread)}
+                  aria-description={prChip?.tooltip}
+                  className={cn(
+                    resolveThreadRowClassName({
+                      isActive,
+                      isSelected,
+                      isSnoozeReminder: threadStatus?.label === "Reminder",
+                    }),
+                    topLevel ? "pl-2" : null,
+                    "pr-2",
+                  )}
+                  style={
+                    nestDepth > 0
+                      ? {
+                          paddingLeft:
+                            SIDEBAR_THREAD_ROW_PADDING_PX + nestDepth * SIDEBAR_CHILD_INDENT_PX,
+                        }
+                      : undefined
+                  }
+                  draggable
+                  onDragStart={(event) => beginThreadDrag(event, thread.id)}
+                  onDragEnd={endThreadDrag}
+                  onClick={(event) => {
+                    handleThreadClick(event, thread.id, orderedProjectThreadIds);
+                  }}
+                  onPointerDown={(event) => primeThreadActivation(event, thread.id)}
+                  onDoubleClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    openRenameThreadDialog(thread.id);
+                  }}
+                  onPointerUp={(event) => handleThreadRenamePointerUp(event, thread.id)}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Enter" && event.key !== " ") return;
+                    event.preventDefault();
+                    activateThreadRow(thread.id, event.currentTarget);
+                  }}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    // A right-click inside an active multi-selection acts on the whole
+                    // selection; anywhere else it drops the selection and targets the row.
+                    if (selectedThreadIds.size > 0 && selectedThreadIds.has(thread.id)) {
+                      void handleMultiSelectContextMenu({
+                        x: event.clientX,
+                        y: event.clientY,
+                      });
+                      return;
+                    }
+                    if (selectedThreadIds.size > 0) {
+                      clearSelection();
+                    }
+                    void handleThreadContextMenu(thread.id, {
                       x: event.clientX,
                       y: event.clientY,
                     });
-                    return;
-                  }
-                  if (selectedThreadIds.size > 0) {
-                    clearSelection();
-                  }
-                  void handleThreadContextMenu(thread.id, {
-                    x: event.clientX,
-                    y: event.clientY,
-                  });
-                }}
+                  }}
+                />
+              }
+            >
+              <SidebarThreadRowContent
+                thread={thread}
+                terminalEntryPoint={threadEntryPoint === "terminal"}
+                terminalStatus={terminalStatus}
+                terminalCount={terminalCount}
+                isActive={isActive}
+                variant="standard"
+                pendingStatusColorClass={
+                  threadStatus?.label === "Pending Approval" ? threadStatus.colorClass : null
+                }
+                suffix={
+                  isTemporaryThread ? (
+                    <div className="ml-auto flex shrink-0 items-center gap-1.5 pr-1">
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <span className="inline-flex shrink-0 items-center text-[var(--color-text-foreground-tertiary)]">
+                              <TemporaryThreadIcon />
+                            </span>
+                          }
+                        />
+                        <TooltipPopup side="top">{t("chat:temporaryChat_ariaLabel")}</TooltipPopup>
+                      </Tooltip>
+                    </div>
+                  ) : projectContextLabel ? (
+                    <span className="min-w-0 max-w-[40%] shrink truncate pl-1 pr-1 text-ui-meta text-[var(--color-text-foreground-tertiary)]">
+                      {projectContextLabel}
+                    </span>
+                  ) : undefined
+                }
               />
-            }
-          >
-            <SidebarThreadRowContent
-              thread={thread}
-              terminalEntryPoint={threadEntryPoint === "terminal"}
-              terminalStatus={terminalStatus}
-              terminalCount={terminalCount}
-              isActive={isActive}
-              variant="standard"
-              pendingStatusColorClass={
-                threadStatus?.label === "Pending Approval" ? threadStatus.colorClass : null
-              }
-              suffix={
-                isTemporaryThread ? (
-                  <div className="ml-auto flex shrink-0 items-center gap-1.5 pr-1">
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <span className="inline-flex shrink-0 items-center text-[var(--color-text-foreground-tertiary)]">
-                            <TemporaryThreadIcon />
-                          </span>
-                        }
-                      />
-                      <TooltipPopup side="top">{t("chat:temporaryChat_ariaLabel")}</TooltipPopup>
-                    </Tooltip>
-                  </div>
-                ) : projectContextLabel ? (
-                  <span className="min-w-0 max-w-[40%] shrink truncate pl-1 pr-1 text-ui-meta text-[var(--color-text-foreground-tertiary)]">
-                    {projectContextLabel}
-                  </span>
-                ) : undefined
-              }
-            />
-            <div className="flex min-w-0 items-center">
-              {renderThreadRowTrailingCluster({
-                threadJumpLabel,
-                rightMetaChips,
-                prChip,
-                threadStatus,
-                timestampToneClassName: secondaryMetaClass,
-                hoverActions: renderThreadHoverActions({
-                  threadId: thread.id,
-                  toneClassName: secondaryMetaClass,
-                  isPinned,
-                }),
-              })}
-            </div>
-          </TooltipTrigger>
-          {renderThreadHoverCardPopup(thread, hoverAnchorId, activeSidebarThreadId === thread.id)}
-        </Tooltip>
-      </SidebarMenuSubItem>
+              <div className="flex min-w-0 items-center">
+                {renderThreadRowTrailingCluster({
+                  threadJumpLabel,
+                  rightMetaChips,
+                  prChip,
+                  threadStatus,
+                  timestampToneClassName: secondaryMetaClass,
+                  hoverActions: renderThreadHoverActions({
+                    threadId: thread.id,
+                    toneClassName: secondaryMetaClass,
+                    isPinned,
+                  }),
+                })}
+              </div>
+            </TooltipTrigger>
+            {renderThreadHoverCardPopup(thread, hoverAnchorId, activeSidebarThreadId === thread.id)}
+          </Tooltip>
+        </SidebarMenuSubItem>
+        {childrenCollapsed ? null : (
+          <SidebarRemoteChildRows
+            remoteChildren={remoteChildren}
+            parentDepth={nestDepth}
+            parentIsLastChild={nesting?.isLastChild === true}
+            parentGuideContinues={nesting?.guideContinues ?? []}
+            hasLocalChildren={localChildCount > 0}
+            rowPaddingPx={topLevel ? PINNED_ROW_PADDING_PX : SIDEBAR_THREAD_ROW_PADDING_PX}
+            renderStems={renderChildThreadStems}
+          />
+        )}
+      </Fragment>
     );
   }
 

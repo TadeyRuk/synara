@@ -734,6 +734,7 @@ export function createWsNativeApi(): NativeApi {
       start: (input) =>
         executionRequest(WS_METHODS.offloadStart, input, { timeoutMs: OFFLOAD_TIMEOUT_MS }),
       chats: () => executionRequest(WS_METHODS.offloadChats, {}),
+      remoteChildren: () => executionRequest(WS_METHODS.offloadRemoteChildren, {}),
       chat: (input) => executionRequest(WS_METHODS.offloadChat, input),
       act: (input) => executionRequest(WS_METHODS.offloadAct, input),
       bringBack: (input) =>
