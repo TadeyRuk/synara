@@ -18,8 +18,10 @@ export function useOffloadMention(input: {
   hasAttachments: boolean;
   promptRef: RefObject<string>;
   clearPrompt: () => void;
+  /** Picked in "Run on": every message of this chat goes to that machine, with the repo. */
+  runOn?: { readonly hostId: string; readonly label: string } | null;
 }) {
-  const { threadId, cwd, modelSelection, hasAttachments, promptRef, clearPrompt } = input;
+  const { threadId, cwd, modelSelection, hasAttachments, promptRef, clearPrompt, runOn } = input;
   const queryClient = useQueryClient();
   const [conversation, setConversation] = useState<OffloadChatTarget | null>(null);
   const busy = useRef(false);
@@ -28,11 +30,17 @@ export function useOffloadMention(input: {
   const sendToMachine = useCallback(
     async (prompt: string): Promise<boolean | null> => {
       const api = readNativeApi();
-      if (!api || !mayMentionMachine(prompt)) return null;
+      const targeted = runOn && cwd ? runOn : null;
+      if (!api || (!targeted && !mayMentionMachine(prompt))) return null;
       const known = await queryClient
         .ensureQueryData(offloadChatsQueryOptions())
         .catch(() => ({ hosts: [] }));
-      const mention = parseOffloadMention(prompt, known.hosts);
+      // An explicit @machine in the text wins over the picked machine.
+      const mention =
+        parseOffloadMention(prompt, known.hosts) ??
+        (targeted
+          ? { machine: { id: targeted.hostId, label: targeted.label }, task: prompt.trim() }
+          : null);
       if (!mention) return null;
       const { machine, task } = mention;
       const refuse = (description: string) => {
@@ -78,7 +86,7 @@ export function useOffloadMention(input: {
         return refuse(cause instanceof Error ? cause.message : "Something went wrong. Try again.");
       }
     },
-    [clearPrompt, cwd, hasAttachments, modelSelection, promptRef, queryClient, threadId],
+    [clearPrompt, cwd, hasAttachments, modelSelection, promptRef, queryClient, runOn, threadId],
   );
 
   return {

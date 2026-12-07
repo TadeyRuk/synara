@@ -399,7 +399,7 @@ import {
   buildTurnDiffSummaryByAssistantMessageId,
   deriveTurnTimingByTurnId,
 } from "./chat/MessagesTimeline.logic";
-import { NewChatComputerPicker } from "./hosts/ComputerPicker";
+import { NewChatComputerPicker, type ProjectRunTarget } from "./hosts/ComputerPicker";
 import { ProjectPicker } from "./chat/ProjectPicker";
 import { ProviderHealthBanner } from "./chat/ProviderHealthBanner";
 import { resolveProviderModelLabel } from "./chat/ProviderModelPicker";
@@ -5049,9 +5049,13 @@ export default function ChatView({
     () => clearComposerInput(threadId),
     [clearComposerInput, threadId],
   );
+  const offloadCwd = isGitRepo && !isContainerLandingProject ? gitCwd : null;
+  const [runOn, setRunOn] = useState<ProjectRunTarget | null>(null);
+  useEffect(() => setRunOn(null), [threadId]);
   const { sendToMachine, offloadConversation } = useOffloadMention({
     threadId,
-    cwd: isGitRepo && !isContainerLandingProject ? gitCwd : null,
+    runOn,
+    cwd: offloadCwd,
     modelSelection: selectedModelSelection,
     hasAttachments:
       composerImages.length > 0 ||
@@ -5073,7 +5077,7 @@ export default function ChatView({
       }
       const typed = composerEditorRef.current?.readSnapshot().value ?? promptRef.current;
       if (args[2] === undefined && !activePendingProgress && !isEditorRail) {
-        if (mayMentionMachine(typed)) args[0]?.preventDefault();
+        if (mayMentionMachine(typed) || (runOn && offloadCwd)) args[0]?.preventDefault();
         const sent = await sendToMachine(typed);
         if (sent !== null) return sent;
       }
@@ -5097,6 +5101,8 @@ export default function ChatView({
       isEditorRail,
       promptRef,
       sendToMachine,
+      runOn,
+      offloadCwd,
       isNativeSubagentMessagingUnavailable,
       onResumeTurn,
       showComposerResume,
@@ -6165,7 +6171,12 @@ export default function ChatView({
       // branch chips wrap above the normal new-chat composer card.
       className="@container flex min-h-8 w-full min-w-0 flex-nowrap items-center gap-x-1.5 overflow-hidden px-1 pb-1 pt-0.5 sm:min-h-7"
     >
-      {isLocalDraftThread ? <NewChatComputerPicker /> : null}
+      {isLocalDraftThread ? (
+        <NewChatComputerPicker
+          runOn={offloadCwd ? runOn : null}
+          onRunOnChange={offloadCwd ? setRunOn : undefined}
+        />
+      ) : null}
       {showContainerChatWorkspacePicker ? (
         <ProjectPicker
           align="start"

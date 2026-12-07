@@ -1,6 +1,8 @@
 import { describeErrorMessage } from "@synara/shared/errorMessages";
 import { addWsTransportStateListener, type WsTransportState } from "../../wsTransportEvents";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { offloadChatsQueryOptions } from "../offloadChats";
 import { appHistory } from "../../appNavigation";
 import { useHandleNewChat } from "../../hooks/useHandleNewChat";
 import { readExecutionContext } from "../../lib/hosts/executionContext";
@@ -364,13 +366,40 @@ async function openComputerNewChat(input: {
 }
 
 /** Selecting another computer opens its own draft; it never migrates the current one. */
-export function NewChatComputerPicker() {
+export interface ProjectRunTarget {
+  readonly hostId: string;
+  readonly label: string;
+  readonly environmentId: string;
+}
+
+/**
+ * In a Git project, picking another computer marks the draft to run there with a copy of the
+ * repo (it files under the project), instead of opening a repo-less chat on that computer.
+ */
+export function NewChatComputerPicker(props: {
+  readonly runOn?: ProjectRunTarget | null;
+  readonly onRunOnChange?: ((target: ProjectRunTarget | null) => void) | undefined;
+}) {
   const { computers, sessions, localId, currentId, navigate, reconnect } = useWorkspaceComputers();
+  const offloadHosts = useQuery({
+    ...offloadChatsQueryOptions(),
+    enabled: props.onRunOnChange !== undefined,
+  }).data?.hosts;
   const { handleNewChat } = useHandleNewChat();
   const [busy, setBusy] = useState(false);
   const frame = readWorkspaceFrame();
   if (readExecutionContext()?.controller.capabilities.remoteConnections !== true) return null;
   const select = async (environmentId: string) => {
+    if (props.onRunOnChange) {
+      if (environmentId === currentId) return props.onRunOnChange(null);
+      const host = offloadHosts?.find((entry) => entry.environmentId === environmentId);
+      if (host)
+        return props.onRunOnChange({
+          hostId: host.id,
+          label: host.label,
+          environmentId,
+        });
+    }
     if (busy || environmentId === currentId) return;
     setBusy(true);
     await settleAfter(
@@ -398,7 +427,7 @@ export function NewChatComputerPicker() {
   return (
     <ComputerPicker
       computers={computers}
-      value={currentId}
+      value={props.runOn?.environmentId ?? currentId}
       disabled={busy}
       purpose="Run on"
       onChange={(id) => void select(id)}
