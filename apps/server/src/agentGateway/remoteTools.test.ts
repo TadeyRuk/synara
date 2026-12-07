@@ -355,6 +355,24 @@ describe("remote Synara agent tools", () => {
     expect(result.isError).toBe(true);
     expect(entry.handler).not.toHaveBeenCalled();
   });
+  it("accepts a tailnet owner session only on a machine that opted in", async () => {
+    const run = async (tailnetOwnerPeers: boolean, peerOwnerId: string, stable = false) => {
+      const entry = tool();
+      const result = await Effect.runPromise(
+        receiveRemoteTool({
+          call,
+          tools: [entry],
+          environment: stable ? remoteTestEnvironment("mini", false) : remoteTestEnvironment(),
+          peerOwnerId,
+          tailnetOwnerPeers,
+        }),
+      );
+      return { result, called: vi.mocked(entry.handler).mock.calls.length > 0 };
+    };
+    expect((await run(true, "owner-session-1", true)).called).toBe(true);
+    expect((await run(false, "owner-session-1")).called).toBe(false);
+    expect((await run(true, "local-loopback")).called).toBe(false);
+  });
   it("rejects remote writes without a running origin turn", async () => {
     const entry = tool("synara_send_message", true);
     const result = await Effect.runPromise(

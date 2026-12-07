@@ -1962,6 +1962,7 @@ export const makeAgentGateway = Effect.gen(function* () {
               peerOwnerId,
               environment,
               tools: getGatewayRuntime().tools,
+              tailnetOwnerPeers: process.env.SYNARA_TAILNET_AGENT_PEERS === "1",
             }),
         }
       : {}),

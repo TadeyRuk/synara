@@ -310,12 +310,23 @@ export function receiveRemoteTool(input: {
   readonly peerOwnerId: string;
   readonly environment: ServerEnvironmentShape;
   readonly tools: readonly ToolEntry[];
+  /**
+   * This machine is a tailnet worker (SYNARA_TAILNET_AGENT_PEERS=1): the Mac reaches it
+   * with an owner session the machine issued by hand, not through device pairing. That
+   * session can already run any command here, so its agent calls are accepted too.
+   */
+  readonly tailnetOwnerPeers?: boolean;
 }): Effect.Effect<McpToolCallResult> {
   return Effect.gen(function* () {
     const local = yield* input.environment.getDescriptor;
+    const pairedDevice =
+      local.capabilities.remoteConnections && input.peerOwnerId.startsWith("remote-device:");
+    const tailnetOwner =
+      input.tailnetOwnerPeers === true &&
+      input.peerOwnerId !== "local-loopback" &&
+      !input.peerOwnerId.startsWith("remote-device:");
     if (
-      !local.capabilities.remoteConnections ||
-      !input.peerOwnerId.startsWith("remote-device:") ||
+      !(pairedDevice || tailnetOwner) ||
       input.call.environmentId !== local.environmentId ||
       input.call.caller.environmentId === local.environmentId
     )
