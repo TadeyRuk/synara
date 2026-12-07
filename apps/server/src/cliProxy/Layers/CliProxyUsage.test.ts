@@ -10,7 +10,11 @@ import type { FetchJsonResult } from "../../providerUsage/http.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { CLI_PROXY_MANAGEMENT_KEY_SECRET } from "../settings.ts";
 import { CliProxyUsage } from "../Services/CliProxyUsage.ts";
-import { makeCliProxyUsage, type CliProxyUsageOptions } from "./CliProxyUsage.ts";
+import {
+  CLI_PROXY_BILLING_TIMEOUT_MS,
+  makeCliProxyUsage,
+  type CliProxyUsageOptions,
+} from "./CliProxyUsage.ts";
 
 const KEY = "secret-management-key-value";
 const NOW = Date.now();
@@ -141,6 +145,79 @@ describe("CliProxyUsage", () => {
     const result = await run({ responses: [reply(status)] }, (service) => service.get({}));
     expect(result).toMatchObject({ status: "needs-key", providers: [] });
     expect(JSON.stringify(result)).not.toContain(KEY);
+  });
+
+  it("fills an xAI login from Grok billing when the credential list has no window", async () => {
+    const billing = {
+      status_code: 200,
+      body: JSON.stringify({
+        config: {
+          creditUsagePercent: 33,
+          currentPeriod: { type: "weekly", end: "2026-12-10T00:00:00Z" },
+        },
+      }),
+    };
+    const { result, calls } = await run(
+      {
+        responses: [
+          reply(200, {
+            files: [
+              { id: "xai-1.json", provider: "xai", email: "a@x.ai", auth_index: "idx-1" },
+              payload().files[0],
+            ],
+          }),
+          reply(200, billing),
+        ],
+      },
+      (service, calls) => Effect.map(service.get({}), (value) => ({ result: value, calls })),
+    );
+    expect(result.status).toBe("ok");
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toMatchObject({
+      method: "POST",
+      url: "http://127.0.0.1:8317/v8/management/requests/api-call",
+      headers: { Authorization: `Bearer ${KEY}` },
+      timeoutMs: CLI_PROXY_BILLING_TIMEOUT_MS,
+      body: {
+        auth_index: "idx-1",
+        method: "GET",
+        url: "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
+        header: { Authorization: "Bearer $TOKEN$" },
+      },
+    });
+    const grok = result.providers.find((group) => group.provider === "xai");
+    expect(grok?.accounts[0]).toMatchObject({
+      id: "xai-1.json",
+      state: "ready",
+      limits: [
+        {
+          window: "Weekly",
+          usedPercent: 33,
+          resetsAt: "2026-12-10T00:00:00.000Z",
+          windowDurationMins: 10_080,
+        },
+      ],
+    });
+    expect(JSON.stringify(result)).not.toContain(KEY);
+    expect(JSON.stringify(calls[1]?.body)).not.toContain(KEY);
+  });
+
+  it("tries the v0 api-call route when v8 does not have it, and keeps the login when billing fails", async () => {
+    const files = {
+      files: [{ id: "xai-1.json", provider: "xai", email: "a@x.ai", auth_index: 7 }],
+    };
+    const missed = await run(
+      { responses: [reply(200, files), reply(404), reply(500, { error: "nope" })] },
+      (service, calls) => Effect.map(service.get({}), (value) => ({ result: value, calls })),
+    );
+    expect(missed.calls.map((call) => call.url)).toEqual([
+      "http://127.0.0.1:8317/v8/management/credentials",
+      "http://127.0.0.1:8317/v8/management/requests/api-call",
+      "http://127.0.0.1:8317/v0/management/api-call",
+    ]);
+    expect(missed.result.status).toBe("ok");
+    expect(missed.result.providers[0]?.accounts[0]).toMatchObject({ state: "unused", limits: [] });
+    expect(missed.calls[2]?.body).toMatchObject({ auth_index: "7" });
   });
 
   it("retries /v0 once when /v8 is missing", async () => {

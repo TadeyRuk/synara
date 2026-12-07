@@ -16,11 +16,21 @@ import { ServerSettingsService } from "../../serverSettings.ts";
 import { isCliProxyCredentialsPayload, parseCliProxyCredentials } from "../parse.ts";
 import { CLI_PROXY_MANAGEMENT_KEY_SECRET, normalizeCliProxyBaseUrl } from "../settings.ts";
 import { CliProxyUsage, type CliProxyUsageShape } from "../Services/CliProxyUsage.ts";
+import {
+  applyXaiBillingLimits,
+  CLI_PROXY_API_CALL_PATH,
+  grokBillingApiCallBody,
+  limitsFromGrokApiCall,
+  xaiBillingTargets,
+  type CliProxyApiGeneration,
+} from "../xaiQuota.ts";
 
 export const CLI_PROXY_CACHE_TTL_MS = 60_000;
 /** A forced refresh right after a read reuses it, so refresh spam cannot hammer the proxy. */
 export const CLI_PROXY_MIN_REFRESH_INTERVAL_MS = 2_000;
 export const CLI_PROXY_REQUEST_TIMEOUT_MS = 3_000;
+/** One Grok billing read per xAI login. Kept apart from the credential-list deadline. */
+export const CLI_PROXY_BILLING_TIMEOUT_MS = 8_000;
 
 const CURRENT_PATH = "/v8/management/credentials";
 const LEGACY_PATH = "/v0/management/credentials";
@@ -88,6 +98,70 @@ export const makeCliProxyUsage = (options: CliProxyUsageOptions = {}) =>
     const cache = yield* Ref.make<CacheEntry | null>(null);
     const gate = yield* Semaphore.make(1);
 
+    const enrichXaiBilling = (input: {
+      readonly json: unknown;
+      readonly providers: ReadonlyArray<CliProxyProviderGroup>;
+      readonly baseUrl: string;
+      readonly key: string;
+      readonly generation: CliProxyApiGeneration;
+      readonly nowMs: number;
+    }): Effect.Effect<ReadonlyArray<CliProxyProviderGroup>> =>
+      Effect.gen(function* () {
+        const targets = xaiBillingTargets(input.json, input.providers);
+        if (targets.length === 0) return input.providers;
+        const origin = new URL(input.baseUrl).origin;
+        let generation = input.generation;
+        let pinned = false;
+        const updates: Array<{
+          provider: string;
+          accountId: string;
+          limits: NonNullable<ReturnType<typeof limitsFromGrokApiCall>>;
+        }> = [];
+        const post = (path: string, authIndex: string) =>
+          Effect.tryPromise({
+            try: () =>
+              request({
+                service: "cli-proxy",
+                url: `${input.baseUrl}${path}`,
+                allowedOrigins: [origin],
+                method: "POST",
+                headers: {
+                  Authorization: `Bearer ${input.key}`,
+                  Accept: "application/json",
+                  "Content-Type": "application/json",
+                },
+                body: grokBillingApiCallBody(authIndex),
+                timeoutMs: CLI_PROXY_BILLING_TIMEOUT_MS,
+                allowLoopbackHttp: true,
+                allowTailnetAddress: true,
+              }),
+            catch: () => null,
+          }).pipe(Effect.catch(() => Effect.succeed(null)));
+
+        for (const target of targets) {
+          const order: ReadonlyArray<CliProxyApiGeneration> = pinned
+            ? [generation]
+            : generation === "v8"
+              ? ["v8", "v0"]
+              : ["v0", "v8"];
+          let answer: FetchJsonResult | null = null;
+          for (const candidate of order) {
+            const response = yield* post(CLI_PROXY_API_CALL_PATH[candidate], target.authIndex);
+            if (response === null) break;
+            if (response.status === 404) continue;
+            generation = candidate;
+            pinned = true;
+            answer = response;
+            break;
+          }
+          if (answer === null || !answer.ok) continue;
+          const limits = limitsFromGrokApiCall(answer.json, input.nowMs);
+          if (limits === null) continue;
+          updates.push({ provider: target.provider, accountId: target.accountId, limits });
+        }
+        return applyXaiBillingLimits(input.providers, updates);
+      });
+
     const readManagementKey = secretStore.get(CLI_PROXY_MANAGEMENT_KEY_SECRET).pipe(
       Effect.map((bytes) => {
         const key = bytes ? decoder.decode(bytes).trim() : "";
@@ -115,8 +189,12 @@ export const makeCliProxyUsage = (options: CliProxyUsageOptions = {}) =>
           });
 
         let response = yield* get(CURRENT_PATH);
+        let generation: CliProxyApiGeneration = "v8";
         // Older proxies serve the management API under /v0.
-        if (response.status === 404) response = yield* get(LEGACY_PATH);
+        if (response.status === 404) {
+          generation = "v0";
+          response = yield* get(LEGACY_PATH);
+        }
         if (isAuthFailureStatus(response.status)) {
           return { ok: false, status: "needs-key" } satisfies FetchOutcome;
         }
@@ -135,10 +213,16 @@ export const makeCliProxyUsage = (options: CliProxyUsageOptions = {}) =>
           } satisfies FetchOutcome;
         }
         const nowMs = yield* Clock.currentTimeMillis;
-        return {
-          ok: true,
-          providers: parseCliProxyCredentials(response.json, nowMs),
-        } satisfies FetchOutcome;
+        const parsed = parseCliProxyCredentials(response.json, nowMs);
+        const providers = yield* enrichXaiBilling({
+          json: response.json,
+          providers: parsed,
+          baseUrl,
+          key,
+          generation,
+          nowMs,
+        }).pipe(Effect.catch(() => Effect.succeed(parsed)));
+        return { ok: true, providers } satisfies FetchOutcome;
       }).pipe(
         Effect.catch((failure: FetchFailure) =>
           Effect.succeed<FetchOutcome>({ ok: false, ...failure }),
