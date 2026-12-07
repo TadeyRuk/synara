@@ -4,7 +4,7 @@
 //          and sessions shown under Advanced.
 // Layer: Settings UI components
 // Exports: RemoteDeviceIcon, RootFingerprint, TrustedDeviceRow, HostRow, HostRowConnection,
-//          DeviceRow, SessionRow
+//          TailnetComputerRow, DeviceRow, SessionRow
 
 import type {
   AccountDevice,
@@ -15,6 +15,7 @@ import type {
 } from "@synara/contracts";
 
 import { canManageHost, hostPlatformLabel } from "~/lib/hosts/api";
+import { tailnetConnectionCanOpen, tailnetConnectionStatus } from "./tailnetConnectionRows.logic";
 import {
   reachabilityLabel,
   reachabilityToneClassName,
@@ -239,6 +240,49 @@ export function HostRow({
             </ComposerPickerMenuPopup>
           </Menu>
         </>
+      }
+    />
+  );
+}
+
+/** One of this Mac's tailnet machines. It is not an account pairing, so it cannot be forgotten here. */
+export function TailnetComputerRow({
+  connection,
+  active,
+  busy,
+  onOpen,
+  onConnect,
+  onBack,
+}: {
+  connection: HostConnection;
+  active: boolean;
+  busy: boolean;
+  onOpen: () => void;
+  onConnect: () => void;
+  onBack: () => void;
+}) {
+  const canOpen = tailnetConnectionCanOpen(connection);
+  return (
+    <SettingsListRow
+      leading={<DeviceComputerIcon className={ICON_CLASS_NAME} aria-hidden />}
+      title={connection.hostName}
+      description={tailnetConnectionStatus(connection)}
+      actions={
+        active ? (
+          <Button size="xs" shape="capsule" variant="subtle" onClick={onBack}>
+            Back to this computer
+          </Button>
+        ) : (
+          <Button
+            size="xs"
+            shape="capsule"
+            variant="subtle"
+            disabled={busy}
+            onClick={canOpen ? onOpen : onConnect}
+          >
+            {busy && !canOpen ? "Connecting…" : canOpen ? "Open" : "Connect"}
+          </Button>
+        )
       }
     />
   );

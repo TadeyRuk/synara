@@ -8,13 +8,20 @@ import type {
   AccountDevice,
   AccountHost,
   EnvironmentId,
+  HostConnection,
   RemoteTrustedDevice,
 } from "@synara/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import type { HostReachability } from "~/lib/hosts/reachability";
-import { DeviceRow, HostRow, type HostRowConnection, TrustedDeviceRow } from "./ConnectionsRows";
+import {
+  DeviceRow,
+  HostRow,
+  type HostRowConnection,
+  TailnetComputerRow,
+  TrustedDeviceRow,
+} from "./ConnectionsRows";
 
 function makeHost(overrides: Partial<AccountHost> = {}): AccountHost {
   return {
@@ -148,6 +155,42 @@ describe("HostRow", () => {
     });
     expect(html).toContain("Back to this computer");
     expect(html).toContain("Working on it over local network");
+  });
+});
+
+describe("TailnetComputerRow", () => {
+  const connection: HostConnection = {
+    hostId: "tailnet-rukkan",
+    hostName: "rukkan",
+    transport: "tailscale",
+    startedAt: "2026-12-04T15:33:34.651Z",
+    credentialExpiresAt: "2026-12-11T15:33:34.000Z",
+    wsPath: "/ws/remote/tailnet-rukkan",
+    state: "connected",
+    executionScope: {
+      environmentId: "77571bd3-b59d-477d-8dd5-9b8981372325",
+      accountAuthority: "synara-tailnet",
+      userId: "synara-tailnet",
+      organizationId: "synara-tailnet",
+      channel: "stable",
+    },
+  };
+
+  it("shows a connected tailnet machine with a way to open it", () => {
+    const html = renderToStaticMarkup(
+      <TailnetComputerRow
+        connection={connection}
+        active={false}
+        busy={false}
+        onOpen={vi.fn()}
+        onConnect={vi.fn()}
+        onBack={vi.fn()}
+      />,
+    );
+    expect(html).toContain("rukkan");
+    expect(html).toContain("Connected over Tailscale");
+    expect(html).toContain(">Open<");
+    expect(html).not.toContain("Forget pairing");
   });
 });
 

@@ -1,10 +1,10 @@
 // FILE: ConnectionsOtherComputers.tsx
 // Purpose: "Control other devices" — confirmed pairings on this controller,
-//          the window's current destination, and adding a computer.
+//          this Mac's tailnet machines, the window's current destination, and adding a computer.
 // Layer: Settings UI components
 // Exports: ConnectionsOtherComputers
 
-import type { AccountHost } from "@synara/contracts";
+import type { AccountHost, HostConnection } from "@synara/contracts";
 import { useCallback, useState } from "react";
 
 import { useHostConnections, useHosts } from "~/hooks/useHosts";
@@ -23,7 +23,8 @@ import { Button } from "../ui/button";
 import { IconButton } from "../ui/icon-button";
 import { toastManager } from "../ui/toast";
 import { ConnectionsAddComputerDialog } from "./ConnectionsAddComputerDialog";
-import { HostRow } from "./ConnectionsRows";
+import { HostRow, TailnetComputerRow } from "./ConnectionsRows";
+import { visibleTailnetConnections } from "./tailnetConnectionRows.logic";
 import { SettingsCard, SettingsListRow, SettingsSectionShell } from "./SettingsPanelPrimitives";
 
 function fail(title: string, cause: unknown, fallback = "Try again in a moment.") {
@@ -117,6 +118,33 @@ export function ConnectionsOtherComputers() {
   const disconnectFromHost = (hostId: string) =>
     closeHost(hostId, () => connections.disconnect.mutateAsync({ hostId }), "Could not disconnect");
 
+  const openTailnet = async (connection: HostConnection) => {
+    try {
+      const ready = connection.executionScope
+        ? connection
+        : await connections.connect.mutateAsync({ hostId: connection.hostId });
+      if (!ready.executionScope) {
+        fail(
+          `Could not open ${connection.hostName}`,
+          new Error("This computer did not open a workspace."),
+        );
+        return;
+      }
+      await activateHost({
+        executionScope: ready.executionScope,
+        hostId: ready.hostId,
+        hostName: ready.hostName,
+        wsPath: ready.wsPath,
+      });
+    } catch (cause) {
+      fail(
+        `Could not open ${connection.hostName}`,
+        cause,
+        "Check that the computer is awake and try again.",
+      );
+    }
+  };
+
   const forgetHost = async (host: AccountHost) => {
     const confirmed = await (readNativeApi() ?? ensureNativeApi()).dialogs.confirm(
       `Forget the pairing with ${host.name}? Active connections close, and you need a new code from it to connect again.`,
@@ -142,6 +170,10 @@ export function ConnectionsOtherComputers() {
       pairedHosts?.some(
         (paired) => paired.hostId === host.id && paired.environmentId === host.environmentId,
       ),
+  );
+  const tailnetConnections = visibleTailnetConnections(
+    connections.connections,
+    new Set((pairedHosts ?? []).map((paired) => paired.hostId)),
   );
 
   return (
@@ -178,51 +210,66 @@ export function ConnectionsOtherComputers() {
               title="Update Synara on this computer"
               description="Update and restart the app to list your paired computers."
             />
-          ) : hosts.length === 0 ? (
+          ) : hosts.length === 0 && tailnetConnections.length === 0 ? (
             <SettingsListRow
               title={<Muted>No other computers yet</Muted>}
               description="Click Add and enter a pairing code from the other computer."
             />
           ) : (
-            hosts.map((host) => {
-              const connection = connections.connections.find((entry) => entry.hostId === host.id);
-              return (
-                <HostRow
-                  key={host.id}
-                  host={host}
-                  reachability={reachability[host.id] ?? { state: "unknown" }}
-                  busy={remote.setDiscoverable.isPending}
-                  connection={
-                    connection
-                      ? {
-                          kind: "connected",
-                          transport: connection.transport,
-                          active: activeHost?.hostId === host.id,
-                          busy: connections.disconnect.isPending,
-                        }
-                      : { kind: "disconnected", busy: connections.connect.isPending }
-                  }
-                  {...(check && host.kind !== "ssh-managed"
-                    ? { onProbe: () => void probeHost(host) }
-                    : {})}
-                  onToggleDiscoverable={(discoverable) =>
-                    void remote.setDiscoverable
-                      .mutateAsync({ hostId: host.id, discoverable })
-                      .catch((cause: unknown) =>
-                        fail(
-                          discoverable ? "Could not share host" : "Could not stop sharing host",
-                          cause,
-                        ),
-                      )
-                  }
-                  onConnect={() => void connectToHost(host)}
-                  onDisconnect={() => void disconnectFromHost(host.id)}
-                  onActivate={() => void connectToHost(host)}
-                  onDeactivate={() => deactivateHost()}
-                  onForget={() => void forgetHost(host)}
+            <>
+              {hosts.map((host) => {
+                const connection = connections.connections.find(
+                  (entry) => entry.hostId === host.id,
+                );
+                return (
+                  <HostRow
+                    key={host.id}
+                    host={host}
+                    reachability={reachability[host.id] ?? { state: "unknown" }}
+                    busy={remote.setDiscoverable.isPending}
+                    connection={
+                      connection
+                        ? {
+                            kind: "connected",
+                            transport: connection.transport,
+                            active: activeHost?.hostId === host.id,
+                            busy: connections.disconnect.isPending,
+                          }
+                        : { kind: "disconnected", busy: connections.connect.isPending }
+                    }
+                    {...(check && host.kind !== "ssh-managed"
+                      ? { onProbe: () => void probeHost(host) }
+                      : {})}
+                    onToggleDiscoverable={(discoverable) =>
+                      void remote.setDiscoverable
+                        .mutateAsync({ hostId: host.id, discoverable })
+                        .catch((cause: unknown) =>
+                          fail(
+                            discoverable ? "Could not share host" : "Could not stop sharing host",
+                            cause,
+                          ),
+                        )
+                    }
+                    onConnect={() => void connectToHost(host)}
+                    onDisconnect={() => void disconnectFromHost(host.id)}
+                    onActivate={() => void connectToHost(host)}
+                    onDeactivate={() => deactivateHost()}
+                    onForget={() => void forgetHost(host)}
+                  />
+                );
+              })}
+              {tailnetConnections.map((connection) => (
+                <TailnetComputerRow
+                  key={connection.hostId}
+                  connection={connection}
+                  active={activeHost?.hostId === connection.hostId}
+                  busy={connections.connect.isPending}
+                  onOpen={() => void openTailnet(connection)}
+                  onConnect={() => void openTailnet(connection)}
+                  onBack={() => deactivateHost()}
                 />
-              );
-            })
+              ))}
+            </>
           )}
         </SettingsCard>
       </SettingsSectionShell>
