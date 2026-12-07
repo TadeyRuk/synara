@@ -70,10 +70,6 @@ If you are thinking about a non-trivial change, open an issue first.
 
 That gives you a chance to check whether the direction fits before spending time on a larger patch.
 
-## Workflow
-
-Stages, gates and the plan/timeline conventions are in [docs/dev-workflow.md](docs/dev-workflow.md).
-
 ## Pre-push Check
 
 `bun install` adds a pre-push launcher in Git's default hooks directory. It runs
