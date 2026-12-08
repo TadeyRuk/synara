@@ -113,6 +113,19 @@ Configure the shell to match the way you work with light and dark themes, typogr
 | **Orchestration** | Provider handoffs, automations, and scoped external MCP.        |
 | **Development**   | Desktop shell plus focused server and web modes.                |
 
+### Fork notes: orchestration speed
+
+This fork measures delegation against T3 Code and improves on it one iteration at a time. How fast a parent hears that a delegated chat finished, median time:
+
+| Scenario                            | Before  | Now        |
+| ----------------------------------- | ------- | ---------- |
+| 1 remote child                      | never   | **476 ms** |
+| 8 remote children                   | never   | **700 ms** |
+| 1 local child                       | 568 ms  | **169 ms** |
+| 1 local child, parent still working | 8099 ms | **175 ms** |
+
+T3 Code is not measured yet. Findings, the changes behind each number, and how to rerun the benchmark are in [Orchestration speed](./docs/orchestration-benchmarks.md).
+
 ## Installation
 
 ### Desktop application
