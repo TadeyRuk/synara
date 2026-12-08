@@ -20,6 +20,7 @@ import {
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { ComposerPredictionService } from "../Services/ComposerPredictionService.ts";
 import {
+  classifyGenerationFailure,
   COMPOSER_PREDICTION_START_DELAY,
   makeComposerPredictionServiceLive,
 } from "./ComposerPredictionService.ts";
@@ -582,7 +583,12 @@ describe("ComposerPredictionServiceLive", () => {
         level: "Warn",
         message: [
           "Composer prediction unavailable",
-          { threadId: THREAD_ID, expectedTurnId: TURN_ID, reason: "generation-failed" },
+          {
+            threadId: THREAD_ID,
+            expectedTurnId: TURN_ID,
+            reason: "generation-failed",
+            failure: "other",
+          },
         ],
       },
     ]);
@@ -605,6 +611,20 @@ describe("ComposerPredictionServiceLive", () => {
     answered.generateComposerPrediction.mockReturnValue(Effect.succeed({ suggestion: null }));
     await answered.run(answered.generate);
     expect(answered.logs).toEqual([]);
+  });
+
+  it("classifies a failed generation from this codebase's own wording, never the CLI text", () => {
+    const failure = (detail: string) =>
+      classifyGenerationFailure(
+        new TextGenerationError({ operation: "generateComposerPrediction", detail }),
+      );
+    expect(failure("Claude CLI request timed out.")).toBe("timeout");
+    expect(failure("Failed to spawn Claude CLI process")).toBe("spawn");
+    expect(failure("Claude CLI command failed: User: secret prompt text")).toBe("cli-exit");
+    expect(failure("Claude CLI returned unexpected output format.")).toBe("output-format");
+    expect(failure("Claude returned invalid structured output.")).toBe("invalid-output");
+    expect(failure("Invalid Claude model selection.")).toBe("model-selection");
+    expect(classifyGenerationFailure(new Error("boom"))).toBe("unclassified");
   });
 
   it("asks again after a failed generation instead of reusing it", async () => {

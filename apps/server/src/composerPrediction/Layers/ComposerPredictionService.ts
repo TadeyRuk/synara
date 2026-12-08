@@ -40,6 +40,21 @@ export const COMPOSER_PREDICTION_START_DELAY = Duration.seconds(1);
 
 /** Answers kept so another window or device asking for the same turn starts no second CLI. */
 const ANSWER_CACHE_LIMIT = 64;
+/**
+ * A content-free class for a failed generation, taken only from this codebase's own error
+ * wording: the CLI's message can echo prompt or reply text and is never logged.
+ */
+export const classifyGenerationFailure = (cause: unknown): string => {
+  const detail = Schema.is(TextGenerationError)(cause) ? cause.detail : null;
+  if (detail === null) return "unclassified";
+  if (/timed out/i.test(detail)) return "timeout";
+  if (/failed to spawn/i.test(detail)) return "spawn";
+  if (/command failed/i.test(detail)) return "cli-exit";
+  if (/unexpected output format/i.test(detail)) return "output-format";
+  if (/invalid structured output/i.test(detail)) return "invalid-output";
+  if (/model selection/i.test(detail)) return "model-selection";
+  return "other";
+};
 
 /** Completed generation times kept per route to decide when a second attempt is worth it. */
 const RECENT_DURATION_SAMPLES = 5;
@@ -109,10 +124,11 @@ const make = Effect.fnUntraced(function* (options: { readonly startDelay: Durati
     const unavailable = (
       reason: ComposerPredictionUnavailableReason,
       generationMayHaveRun = FAILURE_REASONS.has(reason),
+      failure?: string,
     ) =>
       (FAILURE_REASONS.has(reason) ? Effect.logWarning : Effect.logInfo)(
         "Composer prediction unavailable",
-        { threadId, expectedTurnId, reason },
+        { threadId, expectedTurnId, reason, ...(failure === undefined ? {} : { failure }) },
       ).pipe(
         Effect.as<ComposerPredictionAnswer>({
           suggestion: null,
@@ -198,7 +214,7 @@ const make = Effect.fnUntraced(function* (options: { readonly startDelay: Durati
               ),
             );
       const generated = yield* generation.pipe(Effect.timeoutOption(COMPOSER_PREDICTION_TIMEOUT));
-      if (Option.isNone(generated)) return yield* unavailable("timeout");
+      if (Option.isNone(generated)) return yield* unavailable("timeout", undefined, "timeout");
 
       // The thread may have moved on while the model was thinking.
       const settledBlocker = resolveComposerPredictionTurnBlocker(
@@ -213,10 +229,11 @@ const make = Effect.fnUntraced(function* (options: { readonly startDelay: Durati
       Effect.catchCause((cause) => {
         if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
         // No provider detail: a CLI failure message can echo prompt or reply text.
+        const error = Cause.squash(cause);
         return unavailable(
-          Schema.is(TextGenerationError)(Cause.squash(cause))
-            ? "generation-failed"
-            : "unexpected-failure",
+          Schema.is(TextGenerationError)(error) ? "generation-failed" : "unexpected-failure",
+          undefined,
+          classifyGenerationFailure(error),
         );
       }),
     );
