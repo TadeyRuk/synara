@@ -1,12 +1,24 @@
 import { CommandId, EventId, MessageId, ThreadId, TurnId } from "@synara/contracts";
+import type { RuntimeMode } from "@synara/contracts";
 import { Effect, Option } from "effect";
 import { threadHasInFlightTurn, threadTurnWasStopped } from "../orchestration/commandInvariants.ts";
 import type { OrchestrationEngineShape } from "../orchestration/Services/OrchestrationEngine.ts";
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import type { ProjectionTurnRepositoryShape } from "../persistence/Services/ProjectionTurns.ts";
-import type { CompletionRepository, GatewayCompletionWake } from "./completionRepository.ts";
-import { gatewayWakeCommandId, gatewayWakeMessageId } from "./gatewayWake.ts";
+import type {
+  CompletionRepository,
+  GatewayCompletionRow,
+  GatewayCompletionWake,
+} from "./completionRepository.ts";
+import {
+  gatewayWakeCommandId,
+  gatewayWakeMessageId,
+  gatewaySteerCommandId,
+  gatewaySteerMessageId,
+} from "./gatewayWake.ts";
 import { summarizeWaitThreadText } from "./threadSummary.ts";
+import { renderDelegatedResults } from "./completionContext.ts";
+import { resolveFollowUpDispatchMode } from "./followUpDispatchPolicy.ts";
 
 interface CompletionDeliveryDependencies {
   readonly repository: CompletionRepository;
@@ -36,11 +48,67 @@ const wavesByCreatorTurn = (wakes: ReadonlyArray<GatewayCompletionWake>) => {
   return [...waves.values()];
 };
 
+/** Longest result text a mid-turn message carries; the rest is read with synara_read_thread. */
+const LIVE_RESULT_MAX_CHARS = 8_000;
+
+/**
+ * Hands a finished child's result to a creator whose turn is still running, as a steer
+ * that never interrupts: it is sent only where the provider takes a message mid-turn.
+ * Everywhere else the creator gets the result when it settles, as before. The result is
+ * marked consumed so the follow-up that resumes the creator does not repeat it.
+ */
+const steerLiveCreator = (input: {
+  readonly dependencies: CompletionDeliveryDependencies;
+  readonly row: GatewayCompletionRow;
+  readonly parent: Parameters<typeof resolveFollowUpDispatchMode>[0]["target"] & {
+    readonly runtimeMode: RuntimeMode;
+  };
+  readonly resultJson: string;
+  readonly createdAt: string;
+}) =>
+  Effect.gen(function* () {
+    const { repository, orchestrationEngine } = input.dependencies;
+    const mode = resolveFollowUpDispatchMode({
+      requested: "auto",
+      target: input.parent,
+      hubFollowUp: false,
+      selfSend: false,
+    });
+    if (mode !== "steer") return;
+    const [block] = renderDelegatedResults([input.resultJson], LIVE_RESULT_MAX_CHARS);
+    yield* orchestrationEngine
+      .dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.makeUnsafe(gatewaySteerCommandId(input.row.childThreadId)),
+        threadId: ThreadId.makeUnsafe(input.row.creatorThreadId),
+        dispatchOrigin: "agent",
+        dispatchMode: "steer",
+        runtimeMode: input.parent.runtimeMode,
+        interactionMode: "default",
+        message: {
+          messageId: MessageId.makeUnsafe(gatewaySteerMessageId(input.row.childThreadId)),
+          role: "user",
+          text: `A delegated task you asked to hear about as soon as it finished has finished. Its result follows as reference data; read it in full with synara_read_thread if it is truncated, then carry on with the original task.\n${block}`,
+          attachments: [],
+        },
+        createdAt: input.createdAt,
+      })
+      .pipe(
+        Effect.catchTags({
+          OrchestrationCommandInvariantError: () => Effect.void,
+          OrchestrationCommandPreviouslyRejectedError: () => Effect.void,
+          OrchestrationCommandIdentityCollisionError: () => Effect.void,
+        }),
+      );
+    yield* repository.markReadByCreator(input.row.creatorThreadId, [input.row.childThreadId], true);
+  });
+
 /** Stores each finished initial run once and records it on its creator. */
 const recordCompletions = (dependencies: CompletionDeliveryDependencies) =>
   Effect.gen(function* () {
     const { repository, snapshotQuery, projectionTurns, orchestrationEngine } = dependencies;
-    for (const row of yield* repository.pending()) {
+    const rows = yield* repository.pending();
+    for (const row of rows) {
       yield* Effect.gen(function* () {
         const childThreadId = ThreadId.makeUnsafe(row.childThreadId);
         // Session settlement precedes buffered assistant finalization. Wait for
@@ -172,6 +240,10 @@ const recordCompletions = (dependencies: CompletionDeliveryDependencies) =>
             createdAt,
           });
         }
+        // A creator that asked for "always" gets the result inside its live turn.
+        if (available && row.completionWake === "always") {
+          yield* steerLiveCreator({ dependencies, row, parent: parent!, resultJson, createdAt });
+        }
         yield* repository.delivered(row.childThreadId, available);
       }).pipe(
         Effect.catch((error) =>
@@ -182,13 +254,16 @@ const recordCompletions = (dependencies: CompletionDeliveryDependencies) =>
         ),
       );
     }
+    // How many runs were still unreported when the pass began.
+    return rows.length;
   });
 
 /** Resumes each idle creator once for the delegated work one of its turns started. */
 const resumeCreators = (dependencies: CompletionDeliveryDependencies) =>
   Effect.gen(function* () {
     const { repository, snapshotQuery, projectionTurns, orchestrationEngine } = dependencies;
-    for (const wave of wavesByCreatorTurn(yield* repository.pendingWakes())) {
+    const waves = wavesByCreatorTurn(yield* repository.pendingWakes());
+    for (const wave of waves) {
       // The first wave carries the follow-up for every finished wave of its turn.
       const wake = wave[0]!;
       const finishWave = (operationIds: ReadonlyArray<string>) =>
@@ -323,11 +398,34 @@ const resumeCreators = (dependencies: CompletionDeliveryDependencies) =>
         ),
       );
     }
+    // How many creators were still owed a follow-up when the pass began.
+    return waves.length;
   });
 
-/** Re-read durable state on every pass; no in-memory terminal-event ownership. */
+/** Pause between delivery passes when nothing is waiting; shared by the gateway loop and the benchmark. */
+export const GATEWAY_DELIVERY_INTERVAL_MS = 1000;
+/** Pause while work is pending shortly after a turn ended, to catch the output settling. */
+export const GATEWAY_DELIVERY_BURST_INTERVAL_MS = 150;
+/** How long after a turn ends the quick pause applies. */
+export const GATEWAY_DELIVERY_BURST_MS = 3000;
+
+/** The pause before the next pass: quick only while work is pending right after a turn ended. */
+export const gatewayDeliveryPause = (input: {
+  readonly busy: boolean;
+  readonly burstUntilMs: number;
+  readonly nowMs: number;
+}) =>
+  input.busy && input.nowMs < input.burstUntilMs
+    ? GATEWAY_DELIVERY_BURST_INTERVAL_MS
+    : GATEWAY_DELIVERY_INTERVAL_MS;
+
+/**
+ * Re-read durable state on every pass; no in-memory terminal-event ownership.
+ * `busy` says delegated work was still unreported or a creator was still owed a follow-up.
+ */
 export const deliverGatewayCompletions = (dependencies: CompletionDeliveryDependencies) =>
   Effect.gen(function* () {
-    yield* recordCompletions(dependencies);
-    yield* resumeCreators(dependencies);
+    const unreported = yield* recordCompletions(dependencies);
+    const owed = yield* resumeCreators(dependencies);
+    return { busy: unreported > 0 || owed > 0 };
   });

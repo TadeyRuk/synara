@@ -76,6 +76,10 @@ export const SynaraCreateThreadSpec = Schema.Struct({
     Schema.Array(Schema.String.check(Schema.isNonEmpty())).check(Schema.isMaxLength(16)),
   ),
   notifyCreatorOnComplete: Schema.optional(Schema.Boolean),
+  // "always" also delivers this task's result into the creator's live turn the moment it
+  // finishes (where the provider steers natively). "settled_only", the default, waits for
+  // the creator to be idle.
+  completionWake: Schema.optional(Schema.Literals(["settled_only", "always"])),
   title: Schema.optional(Schema.String.check(Schema.isNonEmpty())),
   target: ModelSelection,
   projectId: Schema.optional(ProjectId),

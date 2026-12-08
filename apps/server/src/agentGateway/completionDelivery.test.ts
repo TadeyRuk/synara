@@ -152,9 +152,121 @@ layer("gateway completion outbox", (it) => {
             initialMessageId: "opt-in:initial",
             resultJson: null,
             createdAt: now,
+            completionWake: null,
           },
         ]);
         yield* repository.delivered("opt-in", false);
+      }),
+  );
+
+  const reserveAlways = (id: string, creator: string, completionWake?: "always") =>
+    Effect.gen(function* () {
+      const repository = yield* AgentGatewayOperationRepository;
+      yield* repository.reserve({
+        operationId: id,
+        callerThreadId: creator,
+        callerTurnId: `${id}-turn`,
+        operationKind: "create_threads",
+        requestId: id,
+        fingerprint: id,
+        requestedCount: 1,
+        planJson: JSON.stringify([
+          {
+            ...(completionWake ? { completionWake } : {}),
+            ids: { threadId: id, messageId: `${id}:initial` },
+          },
+        ]),
+        now,
+      });
+      yield* repository.complete({ operationId: id, resultJson: "{}", now });
+      yield* repository.completions.saveResult(id, JSON.stringify({ summary: `result of ${id}` }));
+      return repository.completions;
+    });
+
+  const liveParent = (creator: string, session: Record<string, unknown> | null) => {
+    const commands: OrchestrationCommand[] = [];
+    return {
+      commands,
+      shell: {
+        id: creator,
+        archivedAt: null,
+        snoozedUntil: null,
+        latestTurn: { turnId: "t1", state: "running" },
+        session,
+        hasPendingApprovals: false,
+        hasPendingUserInput: false,
+        modelSelection: { provider: "claudeAgent", model: "m" },
+        runtimeMode: "approval-required",
+        latestUserMessageAt: now,
+      },
+    };
+  };
+  const stubs = (parent: ReturnType<typeof liveParent>) => ({
+    snapshotQuery: {
+      getThreadShellById: () => Effect.succeed(Option.some(parent.shell)),
+    } as unknown as ProjectionSnapshotQueryShape,
+    projectionTurns: {
+      listByThreadId: () => Effect.succeed([]),
+    } as unknown as ProjectionTurnRepositoryShape,
+    orchestrationEngine: {
+      dispatch: (command: OrchestrationCommand) =>
+        Effect.sync(() => {
+          parent.commands.push(command);
+          return { sequence: parent.commands.length };
+        }),
+    } as unknown as OrchestrationEngineShape,
+  });
+  const running = { status: "running", activeTurnId: "t1", providerName: "claudeAgent" };
+
+  it.effect("hands an always-wake result to a live creator once, without interrupting", () =>
+    Effect.gen(function* () {
+      const repository = yield* reserveAlways("live-1", "live-creator", "always");
+      const parent = liveParent("live-creator", running);
+      const dependencies = { repository, ...stubs(parent) };
+      yield* deliverGatewayCompletions(dependencies);
+      yield* deliverGatewayCompletions(dependencies);
+      const steers = parent.commands.filter((command) => command.type === "thread.turn.start");
+      expect(steers).toHaveLength(1);
+      const steer = steers[0] as Extract<OrchestrationCommand, { type: "thread.turn.start" }>;
+      expect(steer.dispatchMode).toBe("steer");
+      expect(steer.dispatchOrigin).toBe("agent");
+      expect(steer.message.text).toContain("result of live-1");
+      // The result is consumed, so the follow-up that resumes the creator does not repeat it.
+      expect(yield* repository.claimContext("live-creator", 1, 16000)).toBe("");
+    }),
+  );
+
+  it.effect("leaves a settled-only result for the creator's next turn", () =>
+    Effect.gen(function* () {
+      const repository = yield* reserveAlways("live-2", "plain-creator");
+      const parent = liveParent("plain-creator", running);
+      yield* deliverGatewayCompletions({ repository, ...stubs(parent) });
+      expect(parent.commands.filter((command) => command.type === "thread.turn.start")).toEqual([]);
+    }),
+  );
+
+  it.effect(
+    "does not steer a creator that is idle or whose provider cannot take a mid-turn message",
+    () =>
+      Effect.gen(function* () {
+        const repository = yield* reserveAlways("live-3", "idle-creator", "always");
+        const idle = liveParent("idle-creator", {
+          status: "ready",
+          activeTurnId: null,
+          providerName: "claudeAgent",
+        });
+        yield* deliverGatewayCompletions({ repository, ...stubs(idle) });
+        expect(idle.commands.filter((command) => command.type === "thread.turn.start")).toEqual([]);
+
+        const other = yield* reserveAlways("live-4", "opaque-creator", "always");
+        const opaque = liveParent("opaque-creator", {
+          ...running,
+          providerName: "no-such-provider",
+        });
+        yield* deliverGatewayCompletions({ repository: other, ...stubs(opaque) });
+        expect(opaque.commands.filter((command) => command.type === "thread.turn.start")).toEqual(
+          [],
+        );
       }),
   );
 

@@ -24,3 +24,9 @@ export const gatewayWakeOperationId = (messageId: string | null | undefined): st
   messageId.length > GATEWAY_WAKE_PREFIX.length + GATEWAY_WAKE_MESSAGE_SUFFIX.length
     ? messageId.slice(GATEWAY_WAKE_PREFIX.length, -GATEWAY_WAKE_MESSAGE_SUFFIX.length)
     : null;
+
+/** A finished child's result sent into its creator's live turn, once per child. */
+export const gatewaySteerCommandId = (childThreadId: string) => `gateway-steer:${childThreadId}`;
+
+export const gatewaySteerMessageId = (childThreadId: string) =>
+  `${gatewaySteerCommandId(childThreadId)}:message`;

@@ -1,6 +1,6 @@
-import { makeCanvasLibraryTools } from "../canvasLibraryTools";
+import { canvasTurnEndedThread, makeCanvasLibraryTools } from "../canvasLibraryTools";
 import { GatewayToolError } from "../toolRuntime.ts";
-import { makeRemoteAwareTools, receiveRemoteTool } from "../remoteTools";
+import { makeRemoteAwareTools, makeRemoteThreadWaiter, receiveRemoteTool } from "../remoteTools";
 import { ServerEnvironment } from "../../environment/Services/ServerEnvironment";
 import { HostConnectionRegistryService } from "../../hostConnections/registry";
 import { ProjectionThreadMessageRepository } from "../../persistence/Services/ProjectionThreadMessages.ts";
@@ -106,6 +106,9 @@ import {
   resolveFollowUpDispatchMode,
 } from "../followUpDispatchPolicy.ts";
 import { deliverGatewayCompletions } from "../completionDelivery.ts";
+import { runGatewayDeliveryLoop } from "../deliveryLoop.ts";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
+import { makeRemoteCompletionDelivery } from "../remoteCompletionDelivery.ts";
 import { recoverInterruptedAgentGatewayOperations } from "../startupRecovery.ts";
 import { appendThreadCreationRecap, makeCreateThreadsHandler } from "../creationCoordinator.ts";
 import { makeHubWorkGateway } from "../hubWorkGateway";
@@ -283,18 +286,31 @@ export const makeAgentGateway = Effect.gen(function* () {
     git,
   });
 
+  // Chats started on other computers report through the worker, not the local completions
+  // table; this pass wakes their creator once they settle.
+  const sqlClient = Option.getOrUndefined(yield* Effect.serviceOption(SqlClient.SqlClient));
+  const deliverRemoteCompletions =
+    environment && connections && sqlClient
+      ? yield* makeRemoteCompletionDelivery({
+          sql: sqlClient,
+          snapshotQuery,
+          projectionTurns,
+          orchestrationEngine,
+          waitForRemoteThreads: makeRemoteThreadWaiter({ environment, connections }),
+        })
+      : Effect.void;
+
   yield* Effect.forkScoped(
-    Effect.forever(
-      deliverGatewayCompletions({
+    runGatewayDeliveryLoop({
+      pass: deliverGatewayCompletions({
         repository: operationRepository.completions,
         snapshotQuery,
         projectionTurns,
         orchestrationEngine,
-      }).pipe(
-        Effect.catch((error) => Effect.logWarning("gateway completion scan failed", { error })),
-        Effect.andThen(Effect.sleep(1000)),
-      ),
-    ),
+      }).pipe(Effect.tap(() => deliverRemoteCompletions)),
+      events: orchestrationEngine.streamDomainEvents,
+      endsTurn: (event) => canvasTurnEndedThread(event) !== null,
+    }),
   );
 
   const requireThreadShell = (threadId: string) =>
@@ -496,6 +512,8 @@ export const makeAgentGateway = Effect.gen(function* () {
         ...(context.remoteCaller ? { remoteCaller: context.remoteCaller } : {}),
       });
     });
+  const COMPLETION_WAKE_DESCRIPTION =
+    'When this task\'s result reaches you. "settled_only" (default) waits until your turn is idle. "always" also hands you the result inside your live turn the moment the task finishes, where your provider can take a message mid-turn; otherwise it behaves like "settled_only". Use "always" for a task whose result changes what you do next while you keep working; do not also wait for it.';
   const contextMessageIdsSchema = {
     type: "array",
     maxItems: 16,
@@ -547,6 +565,11 @@ export const makeAgentGateway = Effect.gen(function* () {
                   type: "boolean",
                   description:
                     "Passively return the initial run result to this creating thread on its next turn instead of resuming it; goal runs are unsupported.",
+                },
+                completionWake: {
+                  type: "string",
+                  enum: ["settled_only", "always"],
+                  description: COMPLETION_WAKE_DESCRIPTION,
                 },
                 contextMessageIds: contextMessageIdsSchema,
                 taskKey: taskKeySchema,
@@ -609,6 +632,11 @@ export const makeAgentGateway = Effect.gen(function* () {
             type: "boolean",
             description:
               "Passively return the initial run result to this creating thread on its next turn instead of resuming it; goal runs are unsupported.",
+          },
+          completionWake: {
+            type: "string",
+            enum: ["settled_only", "always"],
+            description: COMPLETION_WAKE_DESCRIPTION,
           },
           contextMessageIds: contextMessageIdsSchema,
           taskKey: taskKeySchema,
@@ -677,6 +705,7 @@ export const makeAgentGateway = Effect.gen(function* () {
           "branchName",
           "runtimeMode",
           "notifyCreatorOnComplete",
+          "completionWake",
         ]) {
           const value = args[key];
           if (value !== undefined) spec[key] = value;

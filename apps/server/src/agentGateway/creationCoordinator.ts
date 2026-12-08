@@ -435,7 +435,9 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
       if (
         (context.kind !== "provider-session" || context.remoteCaller) &&
         (input.resumeCreatorOnComplete ||
-          input.threads.some((spec) => spec.notifyCreatorOnComplete))
+          input.threads.some(
+            (spec) => spec.notifyCreatorOnComplete || spec.completionWake === "always",
+          ))
       ) {
         return yield* Effect.fail(
           new GatewayToolError(
@@ -1163,6 +1165,7 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                 prepared.map((entry) => ({
                   index: entry.index,
                   notifyCreatorOnComplete: entry.spec.notifyCreatorOnComplete === true,
+                  ...(entry.spec.completionWake === "always" ? { completionWake: "always" } : {}),
                   projectId: entry.projectId,
                   workspaceRoot: entry.workspaceRoot,
                   environment: entry.environment,

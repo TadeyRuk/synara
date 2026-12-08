@@ -11,6 +11,8 @@ export interface GatewayCompletionRow {
   readonly initialMessageId: string;
   readonly resultJson: string | null;
   readonly createdAt: string;
+  /** "always" when the creator asked for the result inside its live turn. */
+  readonly completionWake?: string | null;
 }
 
 export interface GatewayCompletionWake {
@@ -94,7 +96,12 @@ export const makeCompletionRepository = Effect.gen(function* () {
   const pending = () =>
     sql<GatewayCompletionRow>`
     SELECT child_thread_id AS "childThreadId", creator_thread_id AS "creatorThreadId",
-      initial_message_id AS "initialMessageId", result_json AS "resultJson", created_at AS "createdAt"
+      initial_message_id AS "initialMessageId", result_json AS "resultJson", created_at AS "createdAt",
+      (SELECT json_extract(entry.value, '$.completionWake')
+        FROM agent_gateway_operations AS op, json_each(op.plan_json) AS entry
+        WHERE op.caller_thread_id = creator_thread_id
+          AND json_extract(entry.value, '$.ids.threadId') = child_thread_id
+        LIMIT 1) AS "completionWake"
     FROM agent_gateway_completions WHERE delivery_state = 'pending'
     ORDER BY created_at, child_thread_id`.pipe(Effect.map((rows) => rows));
   const saveResult = (childThreadId: string, resultJson: string) =>

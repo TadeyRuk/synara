@@ -539,3 +539,74 @@ export function receiveRemoteTool(input: {
     ),
   );
 }
+
+/**
+ * Reads the current state of chats on another computer for the follow-up pass: one
+ * synara_wait_for_threads call made as the creating chat. Null when the computer
+ * is not connected or does not answer, so the caller simply looks again later. The worker holds
+ * the request until the chats settle or `timeoutMs` passes, so a long wait is one open request.
+ */
+export function makeRemoteThreadWaiter(input: {
+  readonly environment: ServerEnvironmentShape;
+  readonly connections: Pick<HostConnectionRegistry, "list" | "call">;
+}) {
+  return (request: {
+    readonly parent: OrchestrationThreadShell;
+    readonly environmentId: string;
+    readonly threadIds: readonly string[];
+    /** How long the worker may wait for the chats to settle before answering with progress. */
+    readonly timeoutMs: number;
+  }): Effect.Effect<McpToolCallResult | null> =>
+    Effect.gen(function* () {
+      const local = yield* input.environment.getDescriptor;
+      if (!local.capabilities.remoteConnections) return null;
+      const connection = input.connections
+        .list()
+        .find((host) => host.environmentId === request.environmentId);
+      if (
+        !connection?.executionScope ||
+        connection.executionScope.environmentId !== request.environmentId
+      )
+        return null;
+      const call = Schema.decodeUnknownSync(RemoteAgentCall)({
+        environmentId: EnvironmentId.makeUnsafe(connection.executionScope.environmentId),
+        caller: {
+          environmentId: local.environmentId,
+          threadId: ThreadId.makeUnsafe(request.parent.id),
+          turnId: null,
+          provider: request.parent.modelSelection.provider,
+          runtimeMode: request.parent.runtimeMode,
+          envMode: request.parent.envMode === "worktree" ? "worktree" : "local",
+          capabilities: ["thread:read"],
+        },
+        tool: "synara_wait_for_threads",
+        arguments: { threadIds: [...request.threadIds], timeoutMs: request.timeoutMs },
+      });
+      const answer = yield* Effect.tryPromise({
+        try: (signal) =>
+          input.connections.call(
+            connection.hostId,
+            {
+              ...controllerProtocol,
+              requiredCapabilities: [
+                ...controllerProtocol.requiredCapabilities,
+                REMOTE_AGENT_GATEWAY_CAPABILITY,
+              ],
+            },
+            WS_METHODS.agentGatewayCall,
+            call,
+            signal,
+          ),
+        catch: (error) => new GatewayToolError("remote_unavailable", errorText(error)),
+      }).pipe(Effect.timeoutOption(request.timeoutMs + 10_000));
+      if (Option.isNone(answer)) return null;
+      const decoded = Schema.decodeUnknownSync(RemoteAgentResult)(answer.value);
+      return {
+        content: decoded.content,
+        ...(decoded.isError !== undefined ? { isError: decoded.isError } : {}),
+      };
+    }).pipe(
+      Effect.catch(() => Effect.succeed(null)),
+      Effect.catchDefect(() => Effect.succeed(null)),
+    );
+}

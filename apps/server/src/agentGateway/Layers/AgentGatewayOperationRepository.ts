@@ -225,7 +225,8 @@ export const makeAgentGatewayOperationRepository = Effect.gen(function* () {
             FROM agent_gateway_operations AS op, json_each(op.plan_json) AS entry
             WHERE op.operation_id = ${input.operationId}
               AND (op.resume_context_json IS NOT NULL
-                OR json_extract(entry.value, '$.notifyCreatorOnComplete') = 1)
+                OR json_extract(entry.value, '$.notifyCreatorOnComplete') = 1
+                OR json_extract(entry.value, '$.completionWake') = 'always')
           `;
           yield* sql`
             DELETE FROM agent_gateway_operations
