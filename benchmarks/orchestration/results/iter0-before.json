@@ -1,0 +1,49 @@
+{
+  "label": "iter0-before",
+  "createdAt": "2026-12-08T03:32:11.001Z",
+  "config": {
+    "remotePass": false,
+    "remotePollMs": 10000,
+    "gatewayIntervalMs": 1000,
+    "trials": 8,
+    "timeoutMs": 15000
+  },
+  "scenarios": [
+    {
+      "id": "remote-1",
+      "title": "1 remote child, parent idle",
+      "trials": 8,
+      "notified": 0,
+      "never": 8,
+      "duplicateWakes": 0,
+      "medianMs": null,
+      "p90Ms": null,
+      "maxMs": null,
+      "samplesMs": []
+    },
+    {
+      "id": "remote-busy",
+      "title": "1 remote child, parent busy then idle",
+      "trials": 8,
+      "notified": 0,
+      "never": 8,
+      "duplicateWakes": 0,
+      "medianMs": null,
+      "p90Ms": null,
+      "maxMs": null,
+      "samplesMs": []
+    },
+    {
+      "id": "remote-8",
+      "title": "8 remote children, staggered",
+      "trials": 8,
+      "notified": 0,
+      "never": 8,
+      "duplicateWakes": 0,
+      "medianMs": null,
+      "p90Ms": null,
+      "maxMs": null,
+      "samplesMs": []
+    }
+  ]
+}

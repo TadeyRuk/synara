@@ -1,0 +1,77 @@
+{
+  "label": "iter2-longpoll",
+  "createdAt": "2026-12-08T03:47:00.773Z",
+  "config": {
+    "remotePass": true,
+    "discoveryMs": 3000,
+    "longPollMs": 25000,
+    "gatewayIntervalMs": 1000,
+    "trials": 8,
+    "timeoutMs": 30000
+  },
+  "scenarios": [
+    {
+      "id": "remote-1",
+      "title": "1 remote child, parent idle",
+      "trials": 8,
+      "notified": 8,
+      "never": 0,
+      "duplicateWakes": 0,
+      "medianMs": 476.447998046875,
+      "p90Ms": 989.656494140625,
+      "maxMs": 989.656494140625,
+      "samplesMs": [
+        118,
+        189,
+        348,
+        366,
+        476,
+        650,
+        964,
+        990
+      ]
+    },
+    {
+      "id": "remote-busy",
+      "title": "1 remote child, parent busy then idle",
+      "trials": 8,
+      "notified": 8,
+      "never": 0,
+      "duplicateWakes": 0,
+      "medianMs": 740.19580078125,
+      "p90Ms": 904.716064453125,
+      "maxMs": 904.716064453125,
+      "samplesMs": [
+        183,
+        241,
+        249,
+        589,
+        740,
+        747,
+        905,
+        905
+      ]
+    },
+    {
+      "id": "remote-8",
+      "title": "8 remote children, staggered",
+      "trials": 8,
+      "notified": 8,
+      "never": 0,
+      "duplicateWakes": 0,
+      "medianMs": 700.141845703125,
+      "p90Ms": 963.919189453125,
+      "maxMs": 963.919189453125,
+      "samplesMs": [
+        237,
+        442,
+        458,
+        469,
+        700,
+        737,
+        875,
+        964
+      ]
+    }
+  ]
+}
